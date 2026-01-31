@@ -1,0 +1,17 @@
+{
+  "nachtdienst_frueh": {
+    "vorfeld": [],
+    "terminal": [],
+    "c72": [],
+    "bulmor": [],
+    "springer": []
+  },
+  "nachtdienst_spaet": {
+    "vorfeld": [],
+    "terminal": [],
+    "c72": [],
+    "bulmor": [],
+    "springer": []
+  },
+  "last_updated": "2025-12-05 23:55:33"
+}

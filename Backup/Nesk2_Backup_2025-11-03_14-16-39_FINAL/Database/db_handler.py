@@ -1,0 +1,979 @@
+"""
+Datenbank-Handler für Nesk2 mit SQLite
+"""
+import sqlite3
+from pathlib import Path
+from typing import List, Dict, Any, Optional
+from datetime import datetime, timedelta
+import json
+import os
+
+
+class DatabaseHandler:
+    """Handhabt alle Datenbankoperationen mit SQLite"""
+    
+    def __init__(self, db_file: Optional[str] = None):
+        """
+        Initialisiert den Datenbank-Handler
+        
+        Args:
+            db_file: Pfad zur Datenbankdatei (optional)
+        """
+        if db_file is None:
+            # Prüfe ob OneDrive-Pfad vorhanden ist (für Multi-PC Synchronisation)
+            onedrive_base = os.environ.get('OneDrive', '')
+            if onedrive_base:
+                # Suche nach dem Nesk2-Ordner im OneDrive
+                nesk_path = Path(onedrive_base)
+                for part in ['Dateien von Erste-Hilfe-Station-Flughafen - DRK Köln e.V_ - !Gemeinsam.26', 'Nesk', 'Nesk2']:
+                    found = False
+                    for item in nesk_path.glob('*'):
+                        if part in item.name:
+                            nesk_path = item
+                            found = True
+                            break
+                    if not found:
+                        break
+                
+                # Wenn Nesk2-Ordner gefunden, nutze Database dort
+                if nesk_path.name == 'Nesk2' or 'Nesk2' in str(nesk_path):
+                    db_folder = nesk_path / 'Database'
+                    if db_folder.exists():
+                        self.db_file = db_folder / "nesk.db"
+                    else:
+                        # Fallback auf lokalen Pfad
+                        self.db_file = Path(__file__).parent / "nesk.db"
+                else:
+                    self.db_file = Path(__file__).parent / "nesk.db"
+            else:
+                # Kein OneDrive - lokaler Pfad
+                self.db_file = Path(__file__).parent / "nesk.db"
+        else:
+            self.db_file = Path(db_file)
+            
+        self._init_database()
+        
+    def _get_connection(self):
+        """Erstellt eine neue Datenbankverbindung"""
+        conn = sqlite3.connect(self.db_file)
+        conn.row_factory = sqlite3.Row  # Ermöglicht Zugriff per Spaltenname
+        return conn
+    
+    def _init_database(self):
+        """Erstellt alle benötigten Tabellen"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Tabelle: Fahrzeuge
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS fahrzeuge (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kennzeichen TEXT UNIQUE NOT NULL,
+                typ TEXT NOT NULL,
+                kategorie TEXT DEFAULT 'einsatz',
+                status TEXT DEFAULT 'fahrbereit',
+                letzte_wartung DATE,
+                naechste_wartung DATE,
+                notizen TEXT,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Tabelle: Fahrzeug-Status-Historie (für Tagesansicht)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS fahrzeug_status_historie (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fahrzeug_id INTEGER NOT NULL,
+                datum DATE NOT NULL,
+                status TEXT NOT NULL,
+                notiz TEXT,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (fahrzeug_id) REFERENCES fahrzeuge(id),
+                UNIQUE(fahrzeug_id, datum)
+            )
+        """)
+        
+        # Tabelle: Fahrzeug-Historie (für Statusänderungen und Ereignisse)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS fahrzeug_historie (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fahrzeug_id INTEGER NOT NULL,
+                zeitstempel TIMESTAMP NOT NULL,
+                ereignis TEXT NOT NULL,
+                notiz TEXT,
+                FOREIGN KEY (fahrzeug_id) REFERENCES fahrzeuge(id)
+            )
+        """)
+        
+        # Tabelle: Mitarbeiter
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS mitarbeiter (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                vorname TEXT NOT NULL,
+                position TEXT NOT NULL,
+                kontakt TEXT,
+                im_dienst INTEGER DEFAULT 0,
+                dienst_start TIMESTAMP,
+                dienst_ende TIMESTAMP,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Tabelle: Ereignisse
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS ereignisse (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                titel TEXT NOT NULL,
+                beschreibung TEXT,
+                kategorie TEXT NOT NULL,
+                prioritaet TEXT DEFAULT 'normal',
+                status TEXT DEFAULT 'offen',
+                fahrzeug_id INTEGER,
+                mitarbeiter_id INTEGER,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                erledigt_am TIMESTAMP,
+                geloescht INTEGER DEFAULT 0,
+                FOREIGN KEY (fahrzeug_id) REFERENCES fahrzeuge(id),
+                FOREIGN KEY (mitarbeiter_id) REFERENCES mitarbeiter(id)
+            )
+        """)
+        
+        # Tabelle: Tagesberichte
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS tagesberichte (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                datum DATE NOT NULL UNIQUE,
+                bericht TEXT,
+                wetter TEXT,
+                besonderheiten TEXT,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        """)
+        
+        # Tabelle: Dienstpläne (importierte Excel-Dateien)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS dienstplaene (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dateiname TEXT NOT NULL,
+                datum DATE NOT NULL,
+                import_datum TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                pfad TEXT,
+                status TEXT DEFAULT 'aktiv'
+            )
+        """)
+        
+        # Tabelle: Dienstplan-Einträge (einzelne Personen im Dienstplan)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS dienstplan_eintraege (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                dienstplan_id INTEGER NOT NULL,
+                mitarbeiter_id INTEGER,
+                vorname TEXT NOT NULL,
+                nachname TEXT NOT NULL,
+                anzeigename TEXT NOT NULL,
+                dienst_typ TEXT NOT NULL,
+                dienst_kategorie TEXT,
+                start_zeit TIME,
+                end_zeit TIME,
+                ist_dispo INTEGER DEFAULT 0,
+                ist_krank INTEGER DEFAULT 0,
+                erstellt_am TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (dienstplan_id) REFERENCES dienstplaene(id),
+                FOREIGN KEY (mitarbeiter_id) REFERENCES mitarbeiter(id)
+            )
+        """)
+        
+        conn.commit()
+        conn.close()
+    
+    # ==================== FAHRZEUGE ====================
+    
+    def add_fahrzeug(self, kennzeichen: str, typ: str, **kwargs) -> int:
+        """Fügt ein neues Fahrzeug hinzu"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT INTO fahrzeuge (kennzeichen, typ, kategorie, status, letzte_wartung, naechste_wartung, notizen)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            kennzeichen,
+            typ,
+            kwargs.get('kategorie', 'einsatz'),
+            kwargs.get('status', 'fahrbereit'),
+            kwargs.get('letzte_wartung'),
+            kwargs.get('naechste_wartung'),
+            kwargs.get('notizen')
+        ))
+        
+        fahrzeug_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return fahrzeug_id
+    
+    def get_all_fahrzeuge(self) -> List[Dict]:
+        """Gibt alle Fahrzeuge zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM fahrzeuge ORDER BY kategorie, kennzeichen")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def get_fahrzeuge_by_kategorie(self, kategorie: str) -> List[Dict]:
+        """Gibt Fahrzeuge nach Kategorie zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM fahrzeuge WHERE kategorie = ? ORDER BY kennzeichen", (kategorie,))
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def update_fahrzeug_status(self, fahrzeug_id: int, status: str):
+        """Aktualisiert den Status eines Fahrzeugs"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE fahrzeuge SET status = ? WHERE id = ?", (status, fahrzeug_id))
+        conn.commit()
+        conn.close()
+    
+    def add_fahrzeug_historie(self, fahrzeug_id: int, ereignis: str, notiz: str = None):
+        """Fügt einen Eintrag zur Fahrzeughistorie hinzu"""
+        from datetime import datetime
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        zeitstempel = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        
+        cursor.execute("""
+            INSERT INTO fahrzeug_historie (fahrzeug_id, zeitstempel, ereignis, notiz)
+            VALUES (?, ?, ?, ?)
+        """, (fahrzeug_id, zeitstempel, ereignis, notiz))
+        
+        conn.commit()
+        conn.close()
+    
+    def get_fahrzeug_letzter_zustand_info(self, fahrzeug_id: int):
+        """Holt die letzte Notiz aus der Historie (für Zeitraum-Anzeige)"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT notiz FROM fahrzeug_historie 
+            WHERE fahrzeug_id = ? AND notiz IS NOT NULL
+            ORDER BY zeitstempel DESC 
+            LIMIT 1
+        """, (fahrzeug_id,))
+        
+        row = cursor.fetchone()
+        conn.close()
+        
+        if row and row['notiz']:
+            # Extrahiere nur die "Von: ... - Bis: ..." Zeile
+            notiz = row['notiz']
+            if 'Von:' in notiz and 'Bis:' in notiz:
+                zeilen = notiz.split('\n')
+                for zeile in zeilen:
+                    if 'Von:' in zeile and 'Bis:' in zeile:
+                        return zeile
+        return None
+    
+    def update_fahrzeug(self, fahrzeug_id: int, **kwargs):
+        """Aktualisiert Fahrzeugdaten"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        updates = []
+        values = []
+        
+        for key in ['kennzeichen', 'typ', 'kategorie', 'status', 'letzte_wartung', 'naechste_wartung', 'notizen']:
+            if key in kwargs:
+                updates.append(f"{key} = ?")
+                values.append(kwargs[key])
+        
+        if updates:
+            values.append(fahrzeug_id)
+            query = f"UPDATE fahrzeuge SET {', '.join(updates)} WHERE id = ?"
+            cursor.execute(query, values)
+            conn.commit()
+        
+        conn.close()
+    
+    def delete_fahrzeug(self, fahrzeug_id: int):
+        """Löscht ein Fahrzeug"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        # Erst Historie löschen
+        cursor.execute("DELETE FROM fahrzeug_status_historie WHERE fahrzeug_id = ?", (fahrzeug_id,))
+        # Dann Fahrzeug
+        cursor.execute("DELETE FROM fahrzeuge WHERE id = ?", (fahrzeug_id,))
+        conn.commit()
+        conn.close()
+    
+    # ==================== FAHRZEUG-STATUS-HISTORIE ====================
+    
+    def set_fahrzeug_status_for_date(self, fahrzeug_id: int, datum: str, status: str, notiz: str = None):
+        """Setzt Status für ein Fahrzeug an einem bestimmten Datum"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT INTO fahrzeug_status_historie (fahrzeug_id, datum, status, notiz)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(fahrzeug_id, datum) DO UPDATE SET
+                status = excluded.status,
+                notiz = excluded.notiz,
+                erstellt_am = CURRENT_TIMESTAMP
+        """, (fahrzeug_id, datum, status, notiz))
+        
+        conn.commit()
+        conn.close()
+    
+    def get_fahrzeug_status_for_date(self, fahrzeug_id: int, datum: str) -> Optional[Dict]:
+        """Gibt Status eines Fahrzeugs für ein bestimmtes Datum zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Versuche exaktes Datum zu finden
+        cursor.execute("""
+            SELECT * FROM fahrzeug_status_historie 
+            WHERE fahrzeug_id = ? AND datum = ?
+        """, (fahrzeug_id, datum))
+        
+        row = cursor.fetchone()
+        
+        if not row:
+            # Wenn kein Eintrag für heute, suche letzten bekannten Status (nicht in der Zukunft)
+            cursor.execute("""
+                SELECT * FROM fahrzeug_status_historie 
+                WHERE fahrzeug_id = ? AND datum < ?
+                ORDER BY datum DESC LIMIT 1
+            """, (fahrzeug_id, datum))
+            row = cursor.fetchone()
+        
+        conn.close()
+        return dict(row) if row else None
+    
+    def get_fahrzeug_historie(self, fahrzeug_id: int, tage_zurueck: int = 30) -> List[Dict]:
+        """Gibt Status-Historie eines Fahrzeugs zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        datum_von = datetime.now() - timedelta(days=tage_zurueck)
+        
+        cursor.execute("""
+            SELECT * FROM fahrzeug_status_historie 
+            WHERE fahrzeug_id = ? AND datum >= date(?)
+            ORDER BY datum DESC
+        """, (fahrzeug_id, datum_von.strftime('%Y-%m-%d')))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def get_alle_fahrzeug_status_for_date(self, datum: str) -> Dict[int, Dict]:
+        """Gibt Status aller Fahrzeuge für ein Datum zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT f.id, f.kennzeichen, f.typ, f.kategorie, f.status as default_status,
+                   h.status as datum_status, h.notiz, h.datum
+            FROM fahrzeuge f
+            LEFT JOIN fahrzeug_status_historie h ON f.id = h.fahrzeug_id AND h.datum = ?
+            ORDER BY f.kategorie, f.kennzeichen
+        """, (datum,))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        
+        result = {}
+        for row in rows:
+            row_dict = dict(row)
+            fahrzeug_id = row_dict['id']
+            
+            # Wenn kein Status für das Datum, verwende letzten bekannten oder Default
+            if not row_dict['datum_status']:
+                # Suche letzten Status vor diesem Datum
+                hist = self.get_fahrzeug_status_for_date(fahrzeug_id, datum)
+                if hist:
+                    row_dict['datum_status'] = hist['status']
+                    row_dict['notiz'] = hist.get('notiz')
+                else:
+                    row_dict['datum_status'] = row_dict['default_status']
+            
+            result[fahrzeug_id] = row_dict
+        
+        return result
+    
+    # ==================== MITARBEITER ====================
+    
+    def add_mitarbeiter(self, name: str, vorname: str, position: str, **kwargs) -> int:
+        """Fügt einen neuen Mitarbeiter hinzu"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT INTO mitarbeiter (name, vorname, position, kontakt, im_dienst)
+            VALUES (?, ?, ?, ?, ?)
+        """, (name, vorname, position, kwargs.get('kontakt'), kwargs.get('im_dienst', 0)))
+        
+        mitarbeiter_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return mitarbeiter_id
+    
+    def get_all_mitarbeiter(self) -> List[Dict]:
+        """Gibt alle Mitarbeiter zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM mitarbeiter ORDER BY name, vorname")
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def get_mitarbeiter_im_dienst(self) -> List[Dict]:
+        """Gibt alle Mitarbeiter im Dienst zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT * FROM mitarbeiter 
+            WHERE im_dienst = 1 
+            ORDER BY dienst_start DESC
+        """)
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def dienst_starten(self, mitarbeiter_id: int):
+        """Startet einen Dienst für einen Mitarbeiter"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE mitarbeiter 
+            SET im_dienst = 1, dienst_start = CURRENT_TIMESTAMP 
+            WHERE id = ?
+        """, (mitarbeiter_id,))
+        conn.commit()
+        conn.close()
+    
+    def dienst_beenden(self, mitarbeiter_id: int):
+        """Beendet einen Dienst für einen Mitarbeiter"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE mitarbeiter 
+            SET im_dienst = 0, dienst_ende = CURRENT_TIMESTAMP 
+            WHERE id = ?
+        """, (mitarbeiter_id,))
+        conn.commit()
+        conn.close()
+    
+    # ==================== EREIGNISSE ====================
+    
+    def add_ereignis(self, titel: str, kategorie: str, **kwargs) -> int:
+        """Fügt ein neues Ereignis hinzu"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT INTO ereignisse 
+            (titel, beschreibung, kategorie, prioritaet, status, fahrzeug_id, mitarbeiter_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, (
+            titel,
+            kwargs.get('beschreibung'),
+            kategorie,
+            kwargs.get('prioritaet', 'normal'),
+            kwargs.get('status', 'offen'),
+            kwargs.get('fahrzeug_id'),
+            kwargs.get('mitarbeiter_id')
+        ))
+        
+        ereignis_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return ereignis_id
+    
+    def get_ereignisse_zeitraum(self, tage_zurueck: int = 7) -> List[Dict]:
+        """Gibt Ereignisse der letzten X Tage zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        datum_von = datetime.now() - timedelta(days=tage_zurueck)
+        
+        cursor.execute("""
+            SELECT e.*, f.kennzeichen as fahrzeug_kennzeichen, 
+                   m.name || ' ' || m.vorname as mitarbeiter_name
+            FROM ereignisse e
+            LEFT JOIN fahrzeuge f ON e.fahrzeug_id = f.id
+            LEFT JOIN mitarbeiter m ON e.mitarbeiter_id = m.id
+            WHERE e.geloescht = 0 AND e.erstellt_am >= ?
+            ORDER BY e.erstellt_am DESC
+        """, (datum_von,))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def get_offene_ereignisse(self) -> List[Dict]:
+        """
+        Gibt alle offenen Ereignisse zurück
+        Zeitfilter: 7 Tage zurück bis 4 Wochen voraus
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT e.*, f.kennzeichen as fahrzeug_kennzeichen,
+                   m.name || ' ' || m.vorname as mitarbeiter_name
+            FROM ereignisse e
+            LEFT JOIN fahrzeuge f ON e.fahrzeug_id = f.id
+            LEFT JOIN mitarbeiter m ON e.mitarbeiter_id = m.id
+            WHERE e.status = 'offen' 
+                AND e.geloescht = 0
+                AND e.erstellt_am >= datetime('now', '-7 days')
+                AND e.erstellt_am <= datetime('now', '+28 days')
+            ORDER BY 
+                CASE e.prioritaet 
+                    WHEN 'hoch' THEN 1 
+                    WHEN 'normal' THEN 2 
+                    WHEN 'niedrig' THEN 3 
+                END,
+                e.erstellt_am DESC
+        """)
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def ereignis_als_erledigt_markieren(self, ereignis_id: int):
+        """Markiert ein Ereignis als erledigt"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE ereignisse 
+            SET status = 'erledigt', erledigt_am = CURRENT_TIMESTAMP, erledigt = 1
+            WHERE id = ?
+        """, (ereignis_id,))
+        conn.commit()
+        conn.close()
+    
+    def ereignis_wiederoeffnen(self, ereignis_id: int):
+        """Öffnet ein erledigtes Ereignis wieder"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE ereignisse 
+            SET status = 'offen', erledigt_am = NULL, erledigt = 0
+            WHERE id = ?
+        """, (ereignis_id,))
+        conn.commit()
+        conn.close()
+    
+    def ereignis_loeschen(self, ereignis_id: int):
+        """Löscht ein Ereignis (soft delete)"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE ereignisse SET geloescht = 1 WHERE id = ?", (ereignis_id,))
+        conn.commit()
+        conn.close()
+    
+    def clean_alte_ereignisse(self):
+        """
+        Löscht automatisch:
+        - Erledigte Ereignisse älter als 14 Tage
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Erledigte Ereignisse älter als 14 Tage löschen
+        cursor.execute("""
+            UPDATE ereignisse 
+            SET geloescht = 1
+            WHERE status = 'erledigt' 
+                AND erledigt_am IS NOT NULL
+                AND erledigt_am < datetime('now', '-14 days')
+                AND geloescht = 0
+        """)
+        
+        geloescht_count = cursor.rowcount
+        conn.commit()
+        conn.close()
+        
+        return geloescht_count
+    
+    def get_archiv_ereignisse(self) -> List[Dict]:
+        """Gibt archivierte/gelöschte Ereignisse zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT e.*, f.kennzeichen as fahrzeug_kennzeichen,
+                   m.name || ' ' || m.vorname as mitarbeiter_name
+            FROM ereignisse e
+            LEFT JOIN fahrzeuge f ON e.fahrzeug_id = f.id
+            LEFT JOIN mitarbeiter m ON e.mitarbeiter_id = m.id
+            WHERE e.geloescht = 1 OR e.status = 'archiviert'
+            ORDER BY e.erstellt_am DESC
+        """)
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    # ==================== TAGESBERICHTE ====================
+    
+    def save_tagesbericht(self, datum: str, bericht: str, **kwargs):
+        """Speichert oder aktualisiert einen Tagesbericht"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            INSERT INTO tagesberichte (datum, bericht, wetter, besonderheiten)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(datum) DO UPDATE SET
+                bericht = excluded.bericht,
+                wetter = excluded.wetter,
+                besonderheiten = excluded.besonderheiten
+        """, (datum, bericht, kwargs.get('wetter'), kwargs.get('besonderheiten')))
+        
+        conn.commit()
+        conn.close()
+    
+    def get_tagesbericht(self, datum: str) -> Optional[Dict]:
+        """Gibt den Tagesbericht für ein bestimmtes Datum zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM tagesberichte WHERE datum = ?", (datum,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+    
+    def get_tagesberichte_zeitraum(self, tage_zurueck: int = 7) -> List[Dict]:
+        """Gibt Tagesberichte der letzten X Tage zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        datum_von = datetime.now() - timedelta(days=tage_zurueck)
+        
+        cursor.execute("""
+            SELECT * FROM tagesberichte 
+            WHERE datum >= date(?)
+            ORDER BY datum DESC
+        """, (datum_von.strftime('%Y-%m-%d'),))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    # ==================== DIENSTPLÄNE ====================
+    
+    def add_dienstplan(self, dateiname: str, datum: str, pfad: str) -> int:
+        """Fügt einen neuen Dienstplan hinzu"""
+        import os
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Hole modification time der Datei
+        datei_mtime = None
+        if pfad and os.path.exists(pfad):
+            datei_mtime = os.path.getmtime(pfad)
+        
+        cursor.execute("""
+            INSERT INTO dienstplaene (dateiname, datum, pfad, datei_mtime)
+            VALUES (?, ?, ?, ?)
+        """, (dateiname, datum, pfad, datei_mtime))
+        
+        dienstplan_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return dienstplan_id
+    
+    def add_dienstplan_eintrag(self, dienstplan_id: int, person_data: dict) -> int:
+        """Fügt einen Dienstplan-Eintrag hinzu"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Versuche Mitarbeiter zu finden
+        mitarbeiter_id = None
+        cursor.execute("""
+            SELECT id FROM mitarbeiter 
+            WHERE name = ? AND vorname = ?
+        """, (person_data['nachname'], person_data['vorname']))
+        
+        row = cursor.fetchone()
+        if row:
+            mitarbeiter_id = row['id']
+        
+        # Dienst-Typ bestimmen
+        dienst_typ = 'dispo' if person_data['ist_dispo'] else 'betreuer'
+        if person_data['ist_krank']:
+            dienst_typ = 'krank'
+        
+        # Zeit-Objekte in Strings konvertieren für SQLite
+        start_zeit_str = None
+        end_zeit_str = None
+        
+        if person_data.get('start_zeit'):
+            start_zeit_str = person_data['start_zeit'].strftime('%H:%M:%S')
+        if person_data.get('end_zeit'):
+            end_zeit_str = person_data['end_zeit'].strftime('%H:%M:%S')
+        
+        cursor.execute("""
+            INSERT INTO dienstplan_eintraege (
+                dienstplan_id, mitarbeiter_id, vorname, nachname, anzeigename,
+                dienst_typ, dienst_kategorie, start_zeit, end_zeit,
+                ist_dispo, ist_krank
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            dienstplan_id,
+            mitarbeiter_id,
+            person_data['vorname'],
+            person_data['nachname'],
+            person_data['anzeigename'],
+            dienst_typ,
+            person_data.get('dienst_kategorie'),
+            start_zeit_str,
+            end_zeit_str,
+            1 if person_data['ist_dispo'] else 0,
+            1 if person_data['ist_krank'] else 0
+        ))
+        
+        eintrag_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        return eintrag_id
+    
+    def get_dienstplan(self, dienstplan_id: int) -> Optional[Dict]:
+        """Gibt einen Dienstplan zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT * FROM dienstplaene WHERE id = ?", (dienstplan_id,))
+        row = cursor.fetchone()
+        conn.close()
+        return dict(row) if row else None
+    
+    def get_dienstplan_eintraege(self, dienstplan_id: int) -> List[Dict]:
+        """Gibt alle Einträge eines Dienstplans zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT * FROM dienstplan_eintraege 
+            WHERE dienstplan_id = ?
+            ORDER BY ist_dispo, nachname
+        """, (dienstplan_id,))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def delete_dienstplan_by_datum(self, datum: str) -> int:
+        """Löscht alle Dienstpläne für ein bestimmtes Datum"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        # Erst IDs der zu löschenden Dienstpläne ermitteln
+        cursor.execute("SELECT id FROM dienstplaene WHERE datum = ?", (datum,))
+        dienstplan_ids = [row['id'] for row in cursor.fetchall()]
+        
+        if not dienstplan_ids:
+            conn.close()
+            return 0
+        
+        # Einträge löschen
+        placeholders = ','.join('?' * len(dienstplan_ids))
+        cursor.execute(f"DELETE FROM dienstplan_eintraege WHERE dienstplan_id IN ({placeholders})", dienstplan_ids)
+        
+        # Dienstpläne löschen
+        cursor.execute("DELETE FROM dienstplaene WHERE datum = ?", (datum,))
+        
+        geloescht = cursor.rowcount
+        conn.commit()
+        conn.close()
+        return geloescht
+    
+    def delete_dienstplan_eintraege(self, dienstplan_id: int) -> int:
+        """
+        Löscht alle Einträge eines Dienstplans (für Neu-Import)
+        
+        Args:
+            dienstplan_id: ID des Dienstplans
+            
+        Returns:
+            Anzahl der gelöschten Einträge
+        """
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("DELETE FROM dienstplan_eintraege WHERE dienstplan_id = ?", (dienstplan_id,))
+        
+        geloescht = cursor.rowcount
+        conn.commit()
+        conn.close()
+        return geloescht
+    
+    def get_aktuelle_dienstplaene(self, tage: int = 7) -> List[Dict]:
+        """Gibt Dienstpläne der letzten X Tage zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        datum_von = datetime.now() - timedelta(days=tage)
+        
+        cursor.execute("""
+            SELECT * FROM dienstplaene 
+            WHERE datum >= date(?) AND status = 'aktiv'
+            ORDER BY datum DESC
+        """, (datum_von.strftime('%Y-%m-%d'),))
+        
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def check_dienstplan_datei_geaendert(self, dienstplan_id: int) -> bool:
+        """
+        Prüft, ob sich die Dienstplan-Datei seit dem Import geändert hat
+        
+        Args:
+            dienstplan_id: ID des Dienstplans
+            
+        Returns:
+            True wenn Datei geändert wurde, False sonst
+        """
+        import os
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("""
+            SELECT pfad, datei_mtime FROM dienstplaene 
+            WHERE id = ?
+        """, (dienstplan_id,))
+        
+        row = cursor.fetchone()
+        conn.close()
+        
+        if not row:
+            return False
+        
+        pfad = row['pfad']
+        gespeicherte_mtime = row['datei_mtime']
+        
+        # Keine Datei oder kein Pfad = keine Änderung
+        if not pfad or not os.path.exists(pfad):
+            return False
+        
+        # Prüfe aktuelle mtime
+        aktuelle_mtime = os.path.getmtime(pfad)
+        
+        # Wenn keine gespeicherte mtime, dann geändert
+        if gespeicherte_mtime is None:
+            return True
+        
+        # Vergleiche (mit kleiner Toleranz für Rundungsfehler)
+        return abs(aktuelle_mtime - gespeicherte_mtime) > 1.0
+    
+    def update_dienstplan_mtime(self, dienstplan_id: int) -> bool:
+        """
+        Aktualisiert die gespeicherte modification time eines Dienstplans
+        
+        Args:
+            dienstplan_id: ID des Dienstplans
+            
+        Returns:
+            True bei Erfolg, False sonst
+        """
+        import os
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT pfad FROM dienstplaene WHERE id = ?", (dienstplan_id,))
+        row = cursor.fetchone()
+        
+        if not row or not row['pfad']:
+            conn.close()
+            return False
+        
+        pfad = row['pfad']
+        if not os.path.exists(pfad):
+            conn.close()
+            return False
+        
+        neue_mtime = os.path.getmtime(pfad)
+        cursor.execute("""
+            UPDATE dienstplaene 
+            SET datei_mtime = ? 
+            WHERE id = ?
+        """, (neue_mtime, dienstplan_id))
+        
+        conn.commit()
+        conn.close()
+        return True
+
+    # ==================== SCAN-KACHELN ====================
+    
+    def get_all_scan_kacheln(self):
+        """Gibt alle Scan-Kacheln zurück"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, name, typ, email_adresse, standard_text, erstellt_am
+            FROM scan_kacheln
+            ORDER BY erstellt_am DESC
+        """)
+        rows = cursor.fetchall()
+        conn.close()
+        return [dict(row) for row in rows]
+    
+    def add_scan_kachel(self, name, typ, email_adresse=None, standard_text=None):
+        """Fügt neue Scan-Kachel hinzu"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO scan_kacheln (name, typ, email_adresse, standard_text)
+            VALUES (?, ?, ?, ?)
+        """, (name, typ, email_adresse, standard_text))
+        conn.commit()
+        kachel_id = cursor.lastrowid
+        conn.close()
+        return kachel_id
+    
+    def delete_scan_kachel(self, kachel_id):
+        """Löscht eine Scan-Kachel"""
+        conn = self._get_connection()
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM scan_kacheln WHERE id = ?", (kachel_id,))
+        conn.commit()
+        conn.close()
+
+
+if __name__ == "__main__":
+    # Test der Datenbank
+    db = DatabaseHandler()
+    
+    print("✓ Datenbank initialisiert")
+    print(f"✓ Datenbankdatei: {db.db_file}")
+    
+    # Test-Daten einfügen
+    try:
+        fz_id = db.add_fahrzeug("K-DRK 1234", "RTW")
+        print(f"✓ Fahrzeug hinzugefügt: ID {fz_id}")
+        
+        ma_id = db.add_mitarbeiter("Mustermann", "Max", "Rettungssanitäter")
+        print(f"✓ Mitarbeiter hinzugefügt: ID {ma_id}")
+        
+        ereignis_id = db.add_ereignis(
+            "Wartung fällig",
+            "fahrzeug",
+            beschreibung="Jahreswartung durchführen",
+            prioritaet="hoch",
+            fahrzeug_id=fz_id
+        )
+        print(f"✓ Ereignis hinzugefügt: ID {ereignis_id}")
+        
+        print("\n✓ Alle Tests erfolgreich!")
+        
+    except Exception as e:
+        print(f"✗ Fehler beim Testen: {e}")

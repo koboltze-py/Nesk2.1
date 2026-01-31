@@ -1,0 +1,22 @@
+{
+    "app_name": "Nesk2",
+    "version": "1.0.0",
+    "organisation": "DRK Köln e.V.",
+    "description": "Nesk2 Anwendung für Erste-Hilfe-Station-Flughafen",
+    "settings": {
+        "auto_save": true,
+        "language": "de",
+        "theme": "default",
+        "log_level": "info"
+    },
+    "database": {
+        "type": "json",
+        "path": "Database/data.json"
+    },
+    "paths": {
+        "data_dir": "Database",
+        "config_dir": "Json",
+        "function_dir": "Function",
+        "gui_dir": "Gui"
+    }
+}

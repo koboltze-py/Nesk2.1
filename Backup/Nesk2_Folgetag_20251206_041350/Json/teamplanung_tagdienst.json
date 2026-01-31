@@ -1,0 +1,265 @@
+{
+  "tagdienst_vormittag": {
+    "vorfeld": [
+      {
+        "anzeigename": "Geißelbrecht",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Knoche",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lemper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Christoffers",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Gablitschka",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lehmann",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Pieper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Kalbfleisch",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Macchitella",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Su",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Üzülmez",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Badrieh",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Bedl",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Heim",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Neu",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Roth",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Tamer",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "tagdienst_nachmittag": {
+    "vorfeld": [
+      {
+        "anzeigename": "Christoffers",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Kalbfleisch",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lehmann",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Bedl",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Gablitschka",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Heim",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Roth",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Geißelbrecht",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Macchitella",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Su",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Üzülmez",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Badrieh",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Knoche",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lemper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Neu",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Pieper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Tamer",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "last_updated": "2025-12-05 23:55:33"
+}

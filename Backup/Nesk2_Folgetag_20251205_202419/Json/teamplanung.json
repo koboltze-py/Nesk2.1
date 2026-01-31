@@ -1,0 +1,541 @@
+{
+  "tagdienst_vormittag": {
+    "vorfeld": [
+      {
+        "anzeigename": "Athanasiou",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Delgado",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Baluch",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Schneider",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Isa",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Hassainia",
+        "dienst_kategorie": "T10",
+        "start_zeit": "10:30:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Loukili",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Thiebes",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Gül",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Parso",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lemper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Üzülmez",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Elveren",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Knoche",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lehmann",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Rentschke",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Chatziioannidis",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Heim",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "tagdienst_nachmittag": {
+    "vorfeld": [
+      {
+        "anzeigename": "Loukili",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lehmann",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Chatziioannidis",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Thiebes",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Knoche",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Schneider",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Rentschke",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Heim",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Elveren",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Parso",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Lemper",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Üzülmez",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Athanasiou",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Delgado",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Gül",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Baluch",
+        "dienst_kategorie": "T",
+        "start_zeit": "06:00:00",
+        "end_zeit": "18:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Isa",
+        "dienst_kategorie": "T10",
+        "start_zeit": "09:00:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Hassainia",
+        "dienst_kategorie": "T10",
+        "start_zeit": "10:30:00",
+        "end_zeit": "19:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "nachtdienst_frueh": {
+    "vorfeld": [
+      {
+        "anzeigename": "Idic",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Dobrani",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Wahlen",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Mantzas",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Campolo",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Bouladhane",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Saitovic",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Pala",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Chrysidis",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Moeeni Mahvelati",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Bakkal",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Rivola",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Raghib",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Steinfeld",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Häusler",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Moeeni",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Blei",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "nachtdienst_spaet": {
+    "vorfeld": [
+      {
+        "anzeigename": "Raghib",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Häusler",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Moeeni",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Campolo",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Saitovic",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "terminal": [
+      {
+        "anzeigename": "Idic",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Dobrani",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Blei",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "c72": [
+      {
+        "anzeigename": "Steinfeld",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "bulmor": [
+      {
+        "anzeigename": "Moeeni Mahvelati",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Bakkal",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Rivola",
+        "dienst_kategorie": "N10",
+        "start_zeit": "21:00:00",
+        "end_zeit": "07:00:00",
+        "mitarbeiter_id": ""
+      }
+    ],
+    "springer": [
+      {
+        "anzeigename": "Chrysidis",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Wahlen",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Mantzas",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Bouladhane",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      },
+      {
+        "anzeigename": "Pala",
+        "dienst_kategorie": "N",
+        "start_zeit": "18:00:00",
+        "end_zeit": "06:00:00",
+        "mitarbeiter_id": ""
+      }
+    ]
+  },
+  "last_updated": "2025-12-05 19:54:21"
+}

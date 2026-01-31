@@ -1,0 +1,11 @@
+﻿=== NESK2 STARTEN ===
+
+1. Ã–ffne diesen Ordner
+2. Doppelklick auf "Nesk2.exe"
+3. Warten bis das Programm lÃ¤dt (kann 5-10 Sekunden dauern)
+
+Das war's! Die Anwendung ist sofort einsatzbereit.
+
+HINWEIS: Beim ersten Start kann Windows SmartScreen eine
+Warnung anzeigen. Klicke auf "Weitere Informationen" und
+dann auf "Trotzdem ausfÃ¼hren".

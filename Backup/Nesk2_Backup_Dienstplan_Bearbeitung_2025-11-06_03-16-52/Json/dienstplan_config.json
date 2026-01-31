@@ -1,0 +1,123 @@
+{
+  "beschreibung": "Konfiguration für Dienstplan-Kategorien und Export-Einstellungen",
+  "version": "1.0",
+  "letzte_aenderung": "2025-11-03",
+  "betreuer_dienste": [
+    "T",
+    "T10",
+    "N",
+    "N10",
+    "NF",
+    "FB1",
+    "FB2",
+    "FB"
+  ],
+  "dispo_dienste": [
+    "DT",
+    "DT3",
+    "DN",
+    "DN3",
+    "D"
+  ],
+  "export_dienste": {
+    "T": {
+      "name": "Tagdienst",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Regulärer Tagdienst"
+    },
+    "T10": {
+      "name": "Tagdienst 10h",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Tagdienst 10 Stunden"
+    },
+    "N": {
+      "name": "Nachtdienst",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Regulärer Nachtdienst"
+    },
+    "N10": {
+      "name": "Nachtdienst 10h",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Nachtdienst 10 Stunden"
+    },
+    "NF": {
+      "name": "Nachtdienst Frei",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Nachtdienst mit Freistellung"
+    },
+    "FB1": {
+      "name": "Freie Besetzung 1",
+      "exportieren": false,
+      "uhrzeit_anzeigen": false,
+      "beschreibung": "Freie Besetzung Typ 1"
+    },
+    "FB2": {
+      "name": "Freie Besetzung 2",
+      "exportieren": false,
+      "uhrzeit_anzeigen": false,
+      "beschreibung": "Freie Besetzung Typ 2"
+    },
+    "FB": {
+      "name": "Freie Besetzung",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Freie Besetzung allgemein"
+    },
+    "DT": {
+      "name": "Dispo Tag",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Dispositionsdienst Tag"
+    },
+    "DT3": {
+      "name": "Dispo Tag 3h",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Dispositionsdienst Tag 3 Stunden"
+    },
+    "DN": {
+      "name": "Dispo Nacht",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Dispositionsdienst Nacht"
+    },
+    "DN3": {
+      "name": "Dispo Nacht 3h",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Dispositionsdienst Nacht 3 Stunden"
+    },
+    "D": {
+      "name": "Dispo",
+      "exportieren": true,
+      "uhrzeit_anzeigen": true,
+      "beschreibung": "Dispositionsdienst allgemein"
+    },
+    "LG": {
+      "name": "Leitungsgruppe",
+      "exportieren": false,
+      "uhrzeit_anzeigen": false,
+      "beschreibung": "Leitungsgruppe - nicht für Export"
+    },
+    "ZBV": {
+      "name": "Zur besonderen Verwendung",
+      "exportieren": false,
+      "uhrzeit_anzeigen": false,
+      "beschreibung": "ZBV - nicht für Export"
+    }
+  },
+  "ausgeschlossene_namen": [
+    "Lars Peters"
+  ],
+  "hinweise": {
+    "betreuer_dienste": "Diese Dienste werden als Betreuer klassifiziert",
+    "dispo_dienste": "Diese Dienste werden als Disposition klassifiziert",
+    "export_dienste": "Definiert welche Dienste im Word-Export erscheinen und ob Uhrzeiten angezeigt werden",
+    "multi_user": "Diese Datei wird über OneDrive synchronisiert - Änderungen gelten für alle PCs"
+  }
+}

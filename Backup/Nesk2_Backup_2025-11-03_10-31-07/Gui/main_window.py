@@ -1,0 +1,6179 @@
+"""
+Hauptfenster der Nesk2-Anwendung mit CustomTkinter
+Sidebar-Navigation und Dashboard-Ansicht
+"""
+from pathlib import Path
+import customtkinter as ctk
+from tkinter import messagebox, simpledialog, ttk
+import tkinter as tk
+import subprocess
+import os
+import json
+
+# GUI Builder und Dialoge importieren
+from Gui.gui_builder import GUIBuilder
+from Gui.staerkemeldung_dialog import StaerkemeldungExportDialog
+
+# Funktionen importieren
+import sys
+sys.path.insert(0, str(Path(__file__).parent.parent))
+from Function.dashboard import DashboardManager, execute_dashboard
+from Function.archiv import execute_archiv
+from Function.code19_mail import Code19MailDialog
+from Function.settings_manager import SettingsManager
+
+
+class MainWindow(ctk.CTk):
+    """Hauptfenster-Klasse mit Sidebar-Navigation"""
+    
+    def __init__(self):
+        super().__init__()
+        
+        # Fensterkonfiguration
+        self.title("Nesk2 - DRK Köln e.V. - Erste-Hilfe-Station Flughafen")
+        self.geometry("1400x800")
+        
+        # Theme setzen
+        ctk.set_appearance_mode("System")
+        ctk.set_default_color_theme("blue")
+        
+        # Datenbank-Lock (wird von main.py gesetzt) - ERST NACH MainWindow erstellt
+        self.db_lock = None
+        self._locked_db = None  # Wird in setup_db_lock() initialisiert
+        
+        # Dashboard Manager und DB initialisieren (normale DB)
+        self.dashboard_mgr = DashboardManager()
+        self.db = self.dashboard_mgr.db  # Direkter Zugriff auf DB-Handler
+        
+        # Settings Manager initialisieren
+        self.settings_mgr = SettingsManager()
+        
+        # Aktuelle Ansicht
+        self.current_view = None
+        
+        # Auto-Reload für Dienstplan
+        self.dienstplan_auto_reload_active = False
+        self.dienstplan_reload_job = None
+        
+        self.create_widgets()
+        
+        # Alte Ereignisse automatisch bereinigen
+        self._clean_old_ereignisse()
+        
+        # Automatisch mit Dashboard starten
+        self.show_dashboard()
+        
+        # Starte Auto-Reload für Dashboard
+        self._start_dashboard_auto_reload()
+    
+    def setup_db_lock(self):
+        """
+        Initialisiert Locked DB Handler - wird von main.py nach Lock-Setup aufgerufen
+        """
+        if self.db_lock:
+            from Database.locked_db_handler import LockedDatabaseHandler
+            self._locked_db = LockedDatabaseHandler(self.db_lock, parent_window=self)
+            print("✅ Datenbank-Lock-System aktiviert")
+    
+    @property
+    def locked_db(self):
+        """
+        Gibt Locked DB Handler zurück (für Schreib-Operationen)
+        Falls nicht initialisiert, gibt normalen DB Handler zurück
+        """
+        if self._locked_db:
+            return self._locked_db
+        else:
+            print("⚠️ Warnung: Locked DB nicht initialisiert - verwende normalen DB Handler")
+            return self.db
+        
+    def create_widgets(self):
+        """Erstellt alle GUI-Widgets mit Sidebar"""
+        
+        # Grid-Layout für Hauptfenster
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        
+        # === SIDEBAR (Links) ===
+        self.create_sidebar()
+        
+        # === HAUPTBEREICH (Rechts) ===
+        self.main_frame = GUIBuilder.create_frame(self)
+        self.main_frame.grid(row=0, column=1, sticky="nsew", padx=10, pady=10)
+        self.main_frame.grid_columnconfigure(0, weight=1)
+        self.main_frame.grid_rowconfigure(0, weight=1)
+        
+        # Statusleiste unten
+        self.create_status_bar()
+    
+    def create_sidebar(self):
+        """Erstellt die linke Navigationsleiste"""
+        self.sidebar = GUIBuilder.create_frame(self, width=250)
+        self.sidebar.grid(row=0, column=0, rowspan=2, sticky="nsew", padx=0, pady=0)
+        
+        # Scrollbarer Bereich für die Navigation
+        scroll_container = ctk.CTkScrollableFrame(
+            self.sidebar,
+            width=230,
+            fg_color="transparent"
+        )
+        scroll_container.pack(fill="both", expand=True, padx=10, pady=10)
+        
+        # Scroll-Geschwindigkeit erhöhen (3x schneller)
+        def _on_mousewheel(event):
+            scroll_container._parent_canvas.yview_scroll(int(-3*(event.delta/120)), "units")
+        scroll_container._parent_canvas.bind_all("<MouseWheel>", _on_mousewheel)
+        
+        # Logo/Titel
+        logo_label = GUIBuilder.create_label(
+            scroll_container,
+            text="NESK2",
+            font_size=28,
+            bold=True
+        )
+        logo_label.pack(pady=(10, 5))
+        
+        subtitle = GUIBuilder.create_label(
+            scroll_container,
+            text="DRK Köln e.V.",
+            font_size=12
+        )
+        subtitle.pack(pady=(0, 20))
+        
+        # Hauptbutton: Tagesübersicht
+        self.btn_dashboard = GUIBuilder.create_button(
+            scroll_container,
+            text="🏠 Tagesübersicht",
+            command=self.show_dashboard,  # Direkt zur Ansicht, kein Toggle
+            width=220,
+            height=45,
+            font_size=15
+        )
+        self.btn_dashboard.pack(pady=5)
+        
+        # Container für Unternavigation (immer sichtbar)
+        self.sub_nav_container = GUIBuilder.create_frame(scroll_container)
+        self.sub_nav_container.configure(fg_color="transparent")
+        self.sub_nav_container.pack(pady=5, fill="x")  # Direkt gepackt
+        
+        # Untergeordnete Navigation
+        self.sub_nav_buttons = []
+        self.sub_nav_visible = True  # Immer sichtbar
+        
+        sub_nav_items = [
+            ("  📋 Ereignisse", self.show_ereignisse, False),
+            ("  🚗 Fahrzeuge", self.show_fahrzeuge, False),
+            ("  👥 Mitarbeiter", self.show_mitarbeiter, False),
+            ("  � AOCC", self.show_aocc_view, False),
+            ("  �📄 Checklisten", self.show_checklisten_view, False),
+            ("  📧 Scan", self.show_scan, False),
+            ("  📦 Sonderaufgaben", self.show_sonderaufgaben, False),
+            ("  🚨 19er", self.show_19er, False),
+            ("  📦 Archiv", self.show_archiv, False),
+        ]
+        
+        for text, command, has_submenu in sub_nav_items:
+            btn = GUIBuilder.create_button(
+                self.sub_nav_container,
+                text=text,
+                command=command,
+                width=220,
+                height=38,
+                font_size=13
+            )
+            btn.pack(pady=2)
+            self.sub_nav_buttons.append(btn)
+        
+        # Trennlinie
+        separator = GUIBuilder.create_frame(scroll_container, height=2)
+        separator.pack(pady=15, fill="x", padx=20)
+        
+        # Einstellungen und Dienstplan ganz unten (immer sichtbar)
+        self.btn_einstellungen = GUIBuilder.create_button(
+            scroll_container,
+            text="⚙️ Einstellungen",
+            command=self.show_einstellungen,
+            width=220,
+            height=45,
+            font_size=14
+        )
+        self.btn_einstellungen.pack(pady=5)
+        
+        self.btn_dienstplan = GUIBuilder.create_button(
+            scroll_container,
+            text="📋 Dienstplan laden",
+            command=self.show_dienstplan_dialog,
+            width=220,
+            height=45,
+            font_size=14
+        )
+        self.btn_dienstplan.pack(pady=5)
+        
+        # Theme-Auswahl ganz unten
+        theme_label = GUIBuilder.create_label(
+            scroll_container,
+            text="Theme:",
+            font_size=11
+        )
+        theme_label.pack(pady=(15, 5))
+        
+        self.theme_menu = GUIBuilder.create_option_menu(
+            scroll_container,
+            values=["System", "Dark", "Light"],
+            command=self.change_theme,
+            default="System",
+            width=220
+        )
+        self.theme_menu.pack(pady=(0, 20))
+    
+    def create_status_bar(self):
+        """Erstellt Statusleiste"""
+        self.status_frame = GUIBuilder.create_frame(self, height=35)
+        self.status_frame.grid(row=1, column=1, sticky="ew", padx=10, pady=(0, 10))
+        
+        self.label_status = GUIBuilder.create_label(
+            self.status_frame,
+            text="Bereit",
+            font_size=11
+        )
+        self.label_status.pack(side="left", padx=10, pady=5)
+    
+    def clear_main_area(self):
+        """Löscht den Hauptbereich"""
+        # Uhr-Update stoppen, falls aktiv
+        if hasattr(self, '_clock_after_id') and self._clock_after_id:
+            self.after_cancel(self._clock_after_id)
+            self._clock_after_id = None
+        
+        for widget in self.main_frame.winfo_children():
+            widget.destroy()
+    
+    def _update_clock(self):
+        """Aktualisiert die Uhr auf dem Dashboard"""
+        if hasattr(self, 'uhrzeit_label') and self.uhrzeit_label.winfo_exists():
+            from datetime import datetime
+            jetzt = datetime.now()
+            self.uhrzeit_label.configure(text=jetzt.strftime("%H:%M:%S"))
+            self.datum_label.configure(text=jetzt.strftime("%d.%m.%Y"))
+            # Nächstes Update in 1 Sekunde
+            self._clock_after_id = self.after(1000, self._update_clock)
+        else:
+            self._clock_after_id = None
+    
+    # ==================== ANSICHTEN ====================
+    
+    def show_dashboard(self):
+        """Zeigt Dashboard/Tagesübersicht mit Kachel-Design"""
+        self.clear_main_area()
+        self.current_view = "dashboard"
+        self.label_status.configure(text="Tagesübersicht")
+        
+        # Header-Container mit Uhr/Datum
+        header_container = GUIBuilder.create_frame(self.main_frame)
+        header_container.pack(pady=(10, 5), fill="x", padx=20)
+        
+        # Linke Seite: Titel
+        left_frame = GUIBuilder.create_frame(header_container)
+        left_frame.pack(side="left")
+        
+        title = GUIBuilder.create_label(
+            left_frame,
+            text="Tagesübersicht",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Rechte Seite: Uhr und Datum
+        right_frame = GUIBuilder.create_frame(header_container)
+        right_frame.configure(fg_color=["#e3f2fd", "#1e3a5f"])
+        right_frame.pack(side="right", padx=10, pady=5, ipadx=15, ipady=8)
+        
+        from datetime import datetime
+        jetzt = datetime.now()
+        
+        self.uhrzeit_label = GUIBuilder.create_label(
+            right_frame,
+            text=jetzt.strftime("%H:%M:%S"),
+            font_size=22,
+            bold=True
+        )
+        self.uhrzeit_label.pack()
+        
+        self.datum_label = GUIBuilder.create_label(
+            right_frame,
+            text=jetzt.strftime("%d.%m.%Y"),
+            font_size=14
+        )
+        self.datum_label.pack()
+        
+        # Uhr aktualisieren (jede Sekunde)
+        self._update_clock()
+        
+        # Aktionsbuttons
+        button_frame = GUIBuilder.create_frame(self.main_frame)
+        button_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "🔄 Aktualisieren",
+            self.refresh_dashboard,
+            width=130
+        ).pack(side="left", padx=3)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "➕ Neues Ereignis",
+            self.neues_ereignis_dialog,
+            width=150
+        ).pack(side="left", padx=3)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "📅 Wochenansicht",
+            self.show_wochenansicht,
+            width=150
+        ).pack(side="left", padx=3)
+        
+        # Scrollable Frame für Dashboard-Kacheln
+        self.dashboard_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.dashboard_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Dashboard laden
+        self.refresh_dashboard()
+    
+    def _clean_old_ereignisse(self):
+        """Bereinigt alte Ereignisse beim Start"""
+        try:
+            count = self.db.clean_alte_ereignisse()
+            if count > 0:
+                print(f"🗑️ {count} alte Ereignisse automatisch bereinigt")
+        except Exception as e:
+            print(f"⚠️ Fehler beim Bereinigen alter Ereignisse: {e}")
+    
+    def _start_dashboard_auto_reload(self):
+        """Startet automatisches Dashboard-Reload alle 60 Sekunden"""
+        def auto_reload():
+            if self.current_view == "dashboard":
+                try:
+                    self.refresh_dashboard()
+                    self.label_status.configure(text=f"Dashboard automatisch aktualisiert - {self.get_time()}")
+                except:
+                    pass
+            # Nächster Reload in 60 Sekunden
+            self.after(60000, auto_reload)
+        
+        # Erste Ausführung nach 60 Sekunden
+        self.after(60000, auto_reload)
+    
+    def refresh_dashboard(self):
+        """Aktualisiert das Dashboard mit Kachel-Design"""
+        # Prüfe ob dashboard_scroll existiert und noch gültig ist
+        if not hasattr(self, 'dashboard_scroll') or not self.dashboard_scroll.winfo_exists():
+            return
+        
+        # Alte Widgets löschen
+        try:
+            for widget in self.dashboard_scroll.winfo_children():
+                widget.destroy()
+        except:
+            return
+        
+        # Dashboard-Daten laden
+        data = self.dashboard_mgr.get_dashboard_data()
+        
+        # === EREIGNISSE-SEKTION (zuerst, ganz oben) ===
+        self._create_ereignisse_section(data['ereignisse_offen'], data['statistik'])
+        
+        # === FAHRZEUGE-SEKTION ===
+        self._create_fahrzeuge_section(data['fahrzeuge'])
+        
+        # === DIENSTPLAN-SEKTION ===
+        self._create_dienstplan_section(data['dienstplan'])
+    
+    def _reload_dienstplan_manuell(self, dienstplan_id: int):
+        """
+        Lädt den Dienstplan manuell neu (wird von Button aufgerufen)
+        
+        Args:
+            dienstplan_id: ID des zu ladenden Dienstplans
+        """
+        data = None  # Initialisierung
+        try:
+            # Hole Dienstplan-Daten
+            dienstplaene = self.db.get_aktuelle_dienstplaene(tage=1)
+            if not dienstplaene:
+                self.show_info_message("Fehler", "Kein Dienstplan gefunden")
+                return
+            
+            dienstplan = dienstplaene[0]
+            
+            # Prüfe ob Datei existiert
+            import os
+            if not dienstplan.get('pfad') or not os.path.exists(dienstplan['pfad']):
+                self.show_error_message(
+                    "Fehler beim Neu-Laden", 
+                    f"Dienstplan-Datei nicht gefunden:\n{dienstplan.get('pfad', 'Kein Pfad')}"
+                )
+                return
+            
+            # Zeige Lade-Dialog
+            self.label_status.configure(text="🔄 Lade Dienstplan neu...")
+            self.update()
+            
+            # Importiere neu
+            erfolg = self.dashboard_mgr._reimport_dienstplan(dienstplan)
+            
+            if erfolg:
+                self.show_info_message(
+                    "Erfolg",
+                    f"Dienstplan erfolgreich neu geladen:\n{dienstplan['dateiname']}"
+                )
+                # Dashboard neu laden
+                self.refresh_dashboard()
+            else:
+                self.show_error_message(
+                    "Fehler",
+                    "Dienstplan konnte nicht neu geladen werden.\nBitte Konsole prüfen."
+                )
+            
+        except Exception as e:
+            print(f"❌ Fehler beim manuellen Reload: {e}")
+            import traceback
+            traceback.print_exc()
+            self.show_error_message(
+                "Fehler",
+                f"Fehler beim Neu-Laden des Dienstplans:\n{str(e)}"
+            )
+        finally:
+            self.label_status.configure(text="Bereit")
+        
+        # Dashboard neu laden falls data vorhanden
+        if data:
+            self._create_dienstplan_section(data['dienstplan'])
+            self.label_status.configure(text=f"Dashboard aktualisiert - {self.get_time()}")
+    
+    def _create_fahrzeuge_section(self, fahrzeuge_data):
+        """Erstellt Fahrzeug-Kacheln mit verbessertem Design"""
+        # Prüfe ob dashboard_scroll noch existiert
+        if not hasattr(self, 'dashboard_scroll') or not self.dashboard_scroll.winfo_exists():
+            return
+        
+        # Section Header mit Hintergrund
+        header_container = GUIBuilder.create_frame(self.dashboard_scroll)
+        header_container.configure(fg_color=["#e8f4f8", "#1a3a4a"])
+        header_container.pack(pady=(5, 15), fill="x", padx=10, ipady=12)
+        
+        GUIBuilder.create_label(
+            header_container,
+            text="🚗 FAHRZEUGE",
+            font_size=20,
+            bold=True
+        ).pack(pady=3)
+        
+        # Kompakte Statistik-Übersicht
+        stats_frame = GUIBuilder.create_frame(self.dashboard_scroll)
+        stats_frame.pack(pady=(0, 15), fill="x", padx=15)
+        
+        stats = [
+            ("Fahrbereit", fahrzeuge_data['fahrbereit'], "#28a745"),
+            ("Werkstatt", fahrzeuge_data['werkstatt'], "#ffc107"),
+            ("Defekt", fahrzeuge_data['defekt'], "#dc3545")
+        ]
+        
+        for label, count, color in stats:
+            stat_card = GUIBuilder.create_frame(stats_frame)
+            stat_card.configure(
+                fg_color=color,
+                border_width=0,
+                corner_radius=8
+            )
+            stat_card.pack(side="left", padx=5, ipadx=15, ipady=10)
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=str(count),
+                font_size=24,
+                bold=True
+            ).pack()
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=label,
+                font_size=10
+            ).pack()
+        
+        # Bulmor-Fahrzeuge
+        if fahrzeuge_data['bulmor_liste']:
+            bulmor_header = GUIBuilder.create_frame(self.dashboard_scroll)
+            bulmor_header.configure(fg_color=["#fff3cd", "#4a3a1a"])
+            bulmor_header.pack(pady=(5, 10), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                bulmor_header,
+                text="🚑 BULMOR-FAHRZEUGE",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            bulmor_grid = GUIBuilder.create_frame(self.dashboard_scroll)
+            bulmor_grid.pack(pady=(0, 15), fill="x", padx=15)
+            
+            for idx, fzg in enumerate(fahrzeuge_data['bulmor_liste']):
+                self._create_fahrzeug_kachel(bulmor_grid, fzg, idx)
+        
+        # Einsatzfahrzeuge
+        if fahrzeuge_data['einsatz_liste']:
+            einsatz_header = GUIBuilder.create_frame(self.dashboard_scroll)
+            einsatz_header.configure(fg_color=["#d4edda", "#1a4a2a"])
+            einsatz_header.pack(pady=(5, 10), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                einsatz_header,
+                text="🚗 EINSATZFAHRZEUGE",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            einsatz_grid = GUIBuilder.create_frame(self.dashboard_scroll)
+            einsatz_grid.pack(pady=(0, 15), fill="x", padx=15)
+            
+            for idx, fzg in enumerate(fahrzeuge_data['einsatz_liste']):
+                self._create_fahrzeug_kachel(einsatz_grid, fzg, idx)
+    
+    def _create_fahrzeug_kachel(self, parent, fahrzeug, index):
+        """Erstellt eine Kachel für ein Fahrzeug mit Status-Button"""
+        # Status-Farben
+        status_colors = {
+            'fahrbereit': '#28a745',
+            'werkstatt': '#ffc107',
+            'wartung': '#17a2b8',
+            'defekt': '#dc3545'
+        }
+        
+        status_icons = {
+            'fahrbereit': '✓',
+            'werkstatt': '🔧',
+            'wartung': '⚙️',
+            'defekt': '❌'
+        }
+        
+        # Container Frame
+        container = GUIBuilder.create_frame(parent)
+        container.pack(side="left", padx=8, pady=5)
+        
+        # Kachel als Frame
+        card = GUIBuilder.create_frame(container)
+        card.configure(
+            border_width=3,
+            border_color=status_colors.get(fahrzeug['status'], '#cccccc'),
+            width=160,
+            height=180  # Höhe erhöht für Historie-Button
+        )
+        card.pack(ipadx=10, ipady=10)
+        card.pack_propagate(False)  # Größe beibehalten
+        
+        # Content Frame
+        content_frame = GUIBuilder.create_frame(card)
+        content_frame.pack(expand=True, fill="both", pady=(5, 0))
+        
+        # Kennzeichen (groß)
+        kennzeichen_label = GUIBuilder.create_label(
+            content_frame,
+            text=fahrzeug['kennzeichen'],
+            font_size=16,
+            bold=True
+        )
+        kennzeichen_label.pack()
+        
+        # Typ
+        typ_label = GUIBuilder.create_label(
+            content_frame,
+            text=fahrzeug['typ'],
+            font_size=11
+        )
+        typ_label.pack(pady=(3, 5))
+        
+        # Status-Button (klickbar zum Ändern)
+        status_button = ctk.CTkButton(
+            content_frame,
+            text=f"{status_icons.get(fahrzeug['status'], '?')} {fahrzeug['status'].upper()}",
+            command=lambda: self.show_fahrzeug_zustand_dialog(fahrzeug),
+            fg_color=status_colors.get(fahrzeug['status'], '#cccccc'),
+            hover_color=self._darken_color(status_colors.get(fahrzeug['status'], '#cccccc')),
+            font=ctk.CTkFont(size=11, weight="bold"),
+            height=28,
+            width=140
+        )
+        status_button.pack(fill="x", pady=3)
+        
+        # Zeitraum-Info bei Werkstatt/Wartung/Defekt (aus Historie)
+        if fahrzeug['status'] in ['werkstatt', 'wartung', 'defekt']:
+            try:
+                zeitraum_info = self.db.get_fahrzeug_letzter_zustand_info(fahrzeug['id'])
+                if zeitraum_info:
+                    zeitraum_label = GUIBuilder.create_label(
+                        content_frame,
+                        text=zeitraum_info,
+                        font_size=8
+                    )
+                    zeitraum_label.pack(pady=(3, 0))
+            except:
+                pass
+        
+        # Wartungsinfo (falls vorhanden)
+        if fahrzeug.get('naechste_wartung'):
+            from datetime import datetime
+            try:
+                wartung_datum = datetime.strptime(fahrzeug['naechste_wartung'], '%Y-%m-%d')
+                heute = datetime.now()
+                tage_bis_wartung = (wartung_datum - heute).days
+                
+                if tage_bis_wartung < 0:
+                    wartung_text = f"⚠️ Überfällig"
+                    wartung_color = "#dc3545"
+                elif tage_bis_wartung <= 7:
+                    wartung_text = f"⚠️ {tage_bis_wartung}T"
+                    wartung_color = "#ffc107"
+                else:
+                    wartung_text = None
+                    wartung_color = None
+                
+                if wartung_text:
+                    wartung_label = GUIBuilder.create_label(
+                        content_frame,
+                        text=wartung_text,
+                        font_size=9
+                    )
+                    wartung_label.pack(pady=(5, 0))
+                    if wartung_color:
+                        wartung_label.configure(text_color=wartung_color)
+            except:
+                pass
+        
+        # Historie-Button am unteren Rand
+        historie_btn = ctk.CTkButton(
+            card,
+            text="📜 Historie",
+            command=lambda: self.show_fahrzeug_historie_dialog(fahrzeug['id']),
+            fg_color="#6c757d",
+            hover_color="#5a6268",
+            font=ctk.CTkFont(size=10),
+            height=25,
+            width=140
+        )
+        historie_btn.pack(side="bottom", pady=(5, 5))
+    
+    def _darken_color(self, hex_color):
+        """Verdunkelt eine Hex-Farbe für Hover-Effekt"""
+        hex_color = hex_color.lstrip('#')
+        rgb = tuple(int(hex_color[i:i+2], 16) for i in (0, 2, 4))
+        darker = tuple(max(0, int(c * 0.8)) for c in rgb)
+        return f"#{darker[0]:02x}{darker[1]:02x}{darker[2]:02x}"
+    
+    def show_fahrzeug_zustand_dialog(self, fahrzeug):
+        """Zeigt Dialog zum Ändern des Fahrzeugzustands"""
+        from Gui.fahrzeug_zustand_dialog import FahrzeugZustandDialog
+        dialog = FahrzeugZustandDialog(self, self.db, fahrzeug)
+        dialog.grab_set()
+    
+    def show_fahrzeug_historie_dialog(self, fahrzeug_id):
+        """Zeigt Historie-Dialog für ein Fahrzeug"""
+        dialog = FahrzeugHistorieDialog(self, self.db, fahrzeug_id)
+        dialog.grab_set()
+    
+    def _create_dienstplan_section(self, dienstplan_data):
+        """Erstellt Dienstplan-Sektion mit importierten Mitarbeitern"""
+        # Prüfe ob dashboard_scroll noch existiert
+        if not hasattr(self, 'dashboard_scroll') or not self.dashboard_scroll.winfo_exists():
+            return
+        
+        # Header mit Hintergrund
+        header_container = GUIBuilder.create_frame(self.dashboard_scroll)
+        header_container.configure(fg_color=["#fff3e0", "#4a3a1a"])
+        header_container.pack(pady=(15, 10), fill="x", padx=10, ipady=12)
+        
+        GUIBuilder.create_label(
+            header_container,
+            text="📋 DIENSTPLAN",
+            font_size=20,
+            bold=True
+        ).pack(pady=3)
+        
+        if not dienstplan_data['vorhanden']:
+            # Kein Dienstplan vorhanden
+            no_plan_frame = GUIBuilder.create_frame(self.dashboard_scroll)
+            no_plan_frame.configure(
+                fg_color=["#f8f9fa", "#3a3a3a"],
+                corner_radius=8
+            )
+            no_plan_frame.pack(pady=10, padx=15, fill="x", ipady=12)
+            
+            GUIBuilder.create_label(
+                no_plan_frame,
+                text="ℹ️ Kein Dienstplan geladen",
+                font_size=13
+            ).pack()
+            return
+        
+        # Wenn Datei neu geladen wurde, zeige Hinweis
+        if dienstplan_data.get('neu_geladen', False):
+            reload_notice = GUIBuilder.create_frame(self.dashboard_scroll)
+            reload_notice.configure(
+                fg_color=["#4CAF50", "#2E7D32"],  # Grün
+                corner_radius=8
+            )
+            reload_notice.pack(pady=(5, 10), padx=15, fill="x", ipady=8)
+            
+            GUIBuilder.create_label(
+                reload_notice,
+                text="🔄 Dienstplan automatisch aktualisiert (Datei wurde geändert)",
+                font_size=12,
+                bold=True
+            ).pack()
+        
+        # Info-Card mit Dateiname (GRÖßER und AUFFÄLLIGER)
+        info_card = GUIBuilder.create_frame(self.dashboard_scroll)
+        info_card.configure(
+            fg_color=["#4CAF50", "#2E7D32"],  # Grün für bessere Sichtbarkeit
+            corner_radius=12,
+            border_width=3,
+            border_color=["#2E7D32", "#1B5E20"]
+        )
+        info_card.pack(pady=(5, 15), padx=15, fill="x", ipady=15)
+        
+        GUIBuilder.create_label(
+            info_card,
+            text=f"📄 GELADENER DIENSTPLAN",
+            font_size=16,
+            bold=True
+        ).pack(pady=(0, 5))
+        
+        GUIBuilder.create_label(
+            info_card,
+            text=dienstplan_data['dateiname'],
+            font_size=18,
+            bold=True
+        ).pack()
+        
+        # Reload-Button für manuelles Neu-Laden
+        reload_btn = GUIBuilder.create_button(
+            info_card,
+            text="🔄 Dienstplan neu laden",
+            command=lambda: self._reload_dienstplan_manuell(dienstplan_data['dienstplan_id']),
+            fg_color=["#FFA726", "#EF6C00"],
+            hover_color=["#FF9800", "#E65100"],
+            width=180,
+            height=35,
+            font_size=12
+        )
+        reload_btn.pack(pady=(8, 0))
+        
+        # Kompakte Statistik
+        stats_frame = GUIBuilder.create_frame(self.dashboard_scroll)
+        stats_frame.pack(pady=(0, 12), fill="x", padx=15)
+        
+        stats = [
+            ("Betreuer", len(dienstplan_data['betreuer']), "#28a745"),
+            ("Dispo", len(dienstplan_data['dispo']), "#17a2b8"),
+            ("Krank", len(dienstplan_data['kranke']), "#dc3545")
+        ]
+        
+        for label, count, color in stats:
+            stat_card = GUIBuilder.create_frame(stats_frame)
+            stat_card.configure(
+                fg_color=color,
+                border_width=0,
+                corner_radius=8
+            )
+            stat_card.pack(side="left", padx=5, ipadx=15, ipady=10)
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=str(count),
+                font_size=22,
+                bold=True
+            ).pack()
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=label,
+                font_size=10
+            ).pack()
+        
+        # DISPO-Mitarbeiter
+        if dienstplan_data['dispo']:
+            dispo_header = GUIBuilder.create_frame(self.dashboard_scroll)
+            dispo_header.configure(fg_color=["#cfe2f3", "#1a3a4a"])
+            dispo_header.pack(pady=(5, 8), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                dispo_header,
+                text="📞 DISPO",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            # Container für alle Dispo-Kacheln mit Wrapping
+            dispo_container = GUIBuilder.create_frame(self.dashboard_scroll)
+            dispo_container.pack(pady=(0, 12), fill="both", padx=15)
+            
+            # Zeilen-Container für mehrzeilige Anordnung
+            current_row = None
+            kacheln_pro_zeile = 0
+            max_kacheln_pro_zeile = 4  # Maximal 4 Kacheln pro Zeile
+            
+            for idx, person in enumerate(dienstplan_data['dispo']):
+                if kacheln_pro_zeile == 0:
+                    current_row = GUIBuilder.create_frame(dispo_container)
+                    current_row.pack(fill="x", pady=2)
+                
+                self._create_dienstplan_kachel(current_row, person)
+                kacheln_pro_zeile += 1
+                
+                if kacheln_pro_zeile >= max_kacheln_pro_zeile:
+                    kacheln_pro_zeile = 0
+        
+        # BETREUER
+        if dienstplan_data['betreuer']:
+            betreuer_header = GUIBuilder.create_frame(self.dashboard_scroll)
+            betreuer_header.configure(fg_color=["#d4edda", "#1a4a2a"])
+            betreuer_header.pack(pady=(5, 8), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                betreuer_header,
+                text="👥 BETREUER",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            # Container für alle Betreuer-Kacheln mit Wrapping
+            betreuer_container = GUIBuilder.create_frame(self.dashboard_scroll)
+            betreuer_container.pack(pady=(0, 12), fill="both", padx=15)
+            
+            # Zeilen-Container für mehrzeilige Anordnung
+            current_row = None
+            kacheln_pro_zeile = 0
+            max_kacheln_pro_zeile = 4  # Maximal 4 Kacheln pro Zeile
+            
+            for idx, person in enumerate(dienstplan_data['betreuer']):
+                if kacheln_pro_zeile == 0:
+                    current_row = GUIBuilder.create_frame(betreuer_container)
+                    current_row.pack(fill="x", pady=2)
+                
+                self._create_dienstplan_kachel(current_row, person)
+                kacheln_pro_zeile += 1
+                
+                if kacheln_pro_zeile >= max_kacheln_pro_zeile:
+                    kacheln_pro_zeile = 0
+        
+        # KRANKMELDUNGEN
+        if dienstplan_data['kranke']:
+            krank_header = GUIBuilder.create_frame(self.dashboard_scroll)
+            krank_header.configure(fg_color=["#f8d7da", "#4a1a1a"])
+            krank_header.pack(pady=(5, 8), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                krank_header,
+                text="🤒 KRANKMELDUNGEN",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            # Container für alle Krank-Kacheln mit Wrapping
+            krank_container = GUIBuilder.create_frame(self.dashboard_scroll)
+            krank_container.pack(pady=(0, 15), fill="both", padx=15)
+            
+            # Zeilen-Container für mehrzeilige Anordnung
+            current_row = None
+            kacheln_pro_zeile = 0
+            max_kacheln_pro_zeile = 4  # Maximal 4 Kacheln pro Zeile
+            
+            for idx, person in enumerate(dienstplan_data['kranke']):
+                if kacheln_pro_zeile == 0:
+                    current_row = GUIBuilder.create_frame(krank_container)
+                    current_row.pack(fill="x", pady=3)
+                
+                krank_card = GUIBuilder.create_frame(current_row)
+                krank_card.configure(
+                    border_width=2,
+                    border_color=["#dc3545", "#a02030"],
+                    corner_radius=8
+                )
+                krank_card.pack(side="left", padx=8, ipadx=15, ipady=10)
+                
+                GUIBuilder.create_label(
+                    krank_card,
+                    text=person['anzeigename'],
+                    font_size=14,
+                    bold=True
+                ).pack()
+                
+                kacheln_pro_zeile += 1
+                
+                if kacheln_pro_zeile >= max_kacheln_pro_zeile:
+                    kacheln_pro_zeile = 0
+    
+    def _create_dienstplan_kachel(self, parent, person):
+        """Erstellt eine Kachel für einen Dienstplan-Eintrag"""
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            border_width=2,
+            border_color=["#007bff", "#0056b3"],
+            corner_radius=8
+        )
+        card.pack(side="left", padx=8, ipadx=15, ipady=10)
+        
+        # Name
+        GUIBuilder.create_label(
+            card,
+            text=person['anzeigename'],
+            font_size=14,
+            bold=True
+        ).pack()
+        
+        # Dienst-Kategorie
+        if person.get('dienst_kategorie'):
+            kategorie_frame = GUIBuilder.create_frame(card)
+            kategorie_frame.configure(fg_color=["#e7f3ff", "#2a4a5a"])
+            kategorie_frame.pack(pady=(5, 0), ipadx=8, ipady=3)
+            
+            GUIBuilder.create_label(
+                kategorie_frame,
+                text=person['dienst_kategorie'],
+                font_size=11,
+                bold=True
+            ).pack()
+        
+        # Dienstzeiten
+        if person.get('start_zeit') and person.get('end_zeit'):
+            GUIBuilder.create_label(
+                card,
+                text=f"{person['start_zeit'][:5]} - {person['end_zeit'][:5]} Uhr",
+                font_size=10
+            ).pack(pady=(3, 0))
+    
+    def _create_ereignisse_section(self, ereignisse, statistik):
+        """Erstellt Ereignisse-Sektion mit 3-Spalten-Layout"""
+        # Prüfe ob dashboard_scroll noch existiert
+        if not hasattr(self, 'dashboard_scroll') or not self.dashboard_scroll.winfo_exists():
+            return
+        
+        # ========== HEADER ==========
+        header_main = GUIBuilder.create_frame(self.dashboard_scroll)
+        header_main.configure(
+            fg_color=["#0d6efd", "#0a58ca"],
+            corner_radius=15,
+            border_width=0
+        )
+        header_main.pack(pady=(5, 15), fill="x", padx=10, ipady=15)
+        
+        GUIBuilder.create_label(
+            header_main,
+            text="📋 EREIGNISSE & AUFGABEN",
+            font_size=22,
+            bold=True,
+            text_color=["#ffffff", "#ffffff"]
+        ).pack(pady=(3, 8))
+        
+        # Kompakte Statistik
+        stat_line = GUIBuilder.create_label(
+            header_main,
+            text=f"⏳ {statistik['offen']} Offen  |  ✅ {statistik['erledigt']} Erledigt",
+            font_size=14,
+            text_color=["#ffffff", "#ffffff"]
+        )
+        stat_line.pack()
+        
+        # ========== 3-SPALTEN-CONTAINER ==========
+        columns_container = GUIBuilder.create_frame(self.dashboard_scroll)
+        columns_container.pack(pady=(0, 15), fill="both", expand=True, padx=10)
+        
+        # Nach Status gruppieren
+        allgemeine_ereignisse = [e for e in ereignisse if e.get('status', 'offen').lower() == 'offen' and e['kategorie'].lower() in ['allgemein', 'personal', 'infrastruktur', 'sonstiges']]
+        fahrzeug_ereignisse = [e for e in ereignisse if e.get('status', 'offen').lower() == 'offen' and e['kategorie'].lower() == 'fahrzeug']
+        
+        # Erledigte Ereignisse aus DB holen
+        erledigte_ereignisse = self.db.get_ereignisse_zeitraum(tage_zurueck=30)  # Letzte 30 Tage
+        erledigte_ereignisse = [e for e in erledigte_ereignisse if e.get('status', 'offen').lower() == 'erledigt' or e.get('erledigt', 0) == 1]
+        erledigte_ereignisse = erledigte_ereignisse[:10]  # Maximal 10
+        
+        # ========== SPALTE 1: ALLGEMEINE EREIGNISSE ==========
+        col1 = GUIBuilder.create_frame(columns_container)
+        col1.configure(corner_radius=10)
+        col1.pack(side="left", fill="both", expand=True, padx=5)
+        
+        # Header
+        col1_header = GUIBuilder.create_frame(col1)
+        col1_header.configure(
+            fg_color=["#17a2b8", "#138496"],
+            corner_radius=8
+        )
+        col1_header.pack(fill="x", pady=(0, 10), ipady=8)
+        
+        GUIBuilder.create_label(
+            col1_header,
+            text="📄 ALLGEMEIN",
+            font_size=16,
+            bold=True,
+            text_color=["#ffffff", "#ffffff"]
+        ).pack()
+        
+        # Scrollable Content
+        col1_scroll = ctk.CTkScrollableFrame(col1, height=600)
+        col1_scroll.pack(fill="both", expand=True)
+        
+        if allgemeine_ereignisse:
+            for ereignis in allgemeine_ereignisse[:15]:
+                self._create_ereignis_kachel_compact(col1_scroll, ereignis, show_edit=True)
+        else:
+            GUIBuilder.create_label(
+                col1_scroll,
+                text="✓ Keine offenen\nallgemeinen Ereignisse",
+                font_size=13
+            ).pack(pady=20)
+        
+        # ========== SPALTE 2: FAHRZEUG-EREIGNISSE ==========
+        col2 = GUIBuilder.create_frame(columns_container)
+        col2.configure(corner_radius=10)
+        col2.pack(side="left", fill="both", expand=True, padx=5)
+        
+        # Header
+        col2_header = GUIBuilder.create_frame(col2)
+        col2_header.configure(
+            fg_color=["#fd7e14", "#dc6502"],
+            corner_radius=8
+        )
+        col2_header.pack(fill="x", pady=(0, 10), ipady=8)
+        
+        GUIBuilder.create_label(
+            col2_header,
+            text="🚗 FAHRZEUGE",
+            font_size=16,
+            bold=True,
+            text_color=["#ffffff", "#ffffff"]
+        ).pack()
+        
+        # Scrollable Content
+        col2_scroll = ctk.CTkScrollableFrame(col2, height=600)
+        col2_scroll.pack(fill="both", expand=True)
+        
+        if fahrzeug_ereignisse:
+            for ereignis in fahrzeug_ereignisse[:15]:
+                self._create_ereignis_kachel_compact(col2_scroll, ereignis, show_edit=True)
+        else:
+            GUIBuilder.create_label(
+                col2_scroll,
+                text="✓ Keine offenen\nFahrzeug-Ereignisse",
+                font_size=13
+            ).pack(pady=20)
+        
+        # ========== SPALTE 3: ERLEDIGTE EREIGNISSE ==========
+        col3 = GUIBuilder.create_frame(columns_container)
+        col3.configure(corner_radius=10)
+        col3.pack(side="left", fill="both", expand=True, padx=5)
+        
+        # Header
+        col3_header = GUIBuilder.create_frame(col3)
+        col3_header.configure(
+            fg_color=["#28a745", "#20c997"],
+            corner_radius=8
+        )
+        col3_header.pack(fill="x", pady=(0, 10), ipady=8)
+        
+        GUIBuilder.create_label(
+            col3_header,
+            text="✅ ERLEDIGT",
+            font_size=16,
+            bold=True,
+            text_color=["#ffffff", "#ffffff"]
+        ).pack()
+        
+        # Scrollable Content
+        col3_scroll = ctk.CTkScrollableFrame(col3, height=600)
+        col3_scroll.pack(fill="both", expand=True)
+        
+        if erledigte_ereignisse:
+            for ereignis in erledigte_ereignisse:
+                self._create_ereignis_kachel_compact(col3_scroll, ereignis, show_edit=False, erledigt=True)
+        else:
+            GUIBuilder.create_label(
+                col3_scroll,
+                text="Keine erledigten\nEreignisse",
+                font_size=13
+            ).pack(pady=20)
+    
+    def _create_ereignis_kachel_compact(self, parent, ereignis, show_edit=True, erledigt=False):
+        """Erstellt kompakte Ereignis-Kachel - alles in einer Zeile"""
+        from datetime import datetime
+        
+        # Prioritäts-Farben
+        prio_colors = {
+            'hoch': '#dc3545',
+            'normal': '#ffc107', 
+            'niedrig': '#28a745'
+        }
+        border_color = prio_colors.get(ereignis.get('prioritaet', 'normal'), '#ffc107')
+        
+        # Kachel
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            fg_color=["#ffffff", "#2b2b2b"],
+            border_width=2,
+            border_color=border_color,
+            corner_radius=6
+        )
+        card.pack(fill="x", pady=3, padx=5)
+        
+        # Hauptcontainer
+        main_container = GUIBuilder.create_frame(card)
+        main_container.configure(fg_color="transparent")
+        main_container.pack(fill="both", expand=True, padx=12, pady=10)
+        
+        # Obere Zeile: Titel + Info + Buttons
+        top_row = GUIBuilder.create_frame(main_container)
+        top_row.configure(fg_color="transparent")
+        top_row.pack(fill="x", pady=(0, 5))
+        
+        # Links: Titel + Info
+        left = GUIBuilder.create_frame(top_row)
+        left.configure(fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        
+        # Titel
+        GUIBuilder.create_label(
+            left,
+            text=ereignis['titel'],
+            font_size=13,
+            bold=True
+        ).pack(side="left", padx=(0, 10))
+        
+        # Info (Kategorie + Datum + ID)
+        erstellt = datetime.fromisoformat(ereignis['erstellt_am']).strftime('%d.%m.%Y %H:%M')
+        info_text = f"{ereignis['kategorie']} • {erstellt} • #{ereignis['id']}"
+        
+        GUIBuilder.create_label(
+            left,
+            text=info_text,
+            font_size=10,
+            text_color=["#6c757d", "#adb5bd"]
+        ).pack(side="left")
+        
+        # Rechts: Buttons
+        buttons = GUIBuilder.create_frame(top_row)
+        buttons.configure(fg_color="transparent")
+        buttons.pack(side="right")
+        
+        # Beschreibung (wenn vorhanden)
+        if ereignis.get('beschreibung') and ereignis['beschreibung'].strip():
+            beschr_label = GUIBuilder.create_label(
+                main_container,
+                text=ereignis['beschreibung'],
+                font_size=11,
+                text_color=["#495057", "#ced4da"],
+                anchor="w"
+            )
+            beschr_label.configure(wraplength=800, justify="left")
+            beschr_label.pack(fill="x", pady=(5, 0))
+        
+        if erledigt:
+            GUIBuilder.create_button(
+                buttons,
+                text="Wieder öffnen",
+                command=lambda: self._ereignis_wiederoeffnen(ereignis['id']),
+                fg_color="#ffc107",
+                width=120,
+                height=32
+            ).pack(side="left", padx=(0, 5))
+            
+            GUIBuilder.create_button(
+                buttons,
+                text="🗑️ Löschen",
+                command=lambda: self._ereignis_endgueltig_loeschen(ereignis['id']),
+                fg_color="#dc3545",
+                width=90,
+                height=32
+            ).pack(side="left")
+        else:
+            GUIBuilder.create_button(
+                buttons,
+                text="✓ Erledigen",
+                command=lambda: self._ereignis_erledigen(ereignis['id']),
+                fg_color="#28a745",
+                width=110,
+                height=32,
+                bold=True
+            ).pack(side="left", padx=(0, 5))
+            
+            if show_edit:
+                GUIBuilder.create_button(
+                    buttons,
+                    text="Details",
+                    command=lambda: self.show_ereignis_bearbeiten_dialog(ereignis['id']),
+                    fg_color="#0d6efd",
+                    width=90,
+                    height=32
+                ).pack(side="left", padx=(0, 5))
+                
+                # Löschen-Button auch für offene Ereignisse
+                GUIBuilder.create_button(
+                    buttons,
+                    text="🗑️",
+                    command=lambda: self._ereignis_endgueltig_loeschen(ereignis['id']),
+                    fg_color="#6c757d",
+                    hover_color="#dc3545",
+                    width=40,
+                    height=32
+                ).pack(side="left")
+    
+    def _ereignis_erledigen(self, ereignis_id):
+        """Markiert ein Ereignis als erledigt"""
+        try:
+            self.locked_db.ereignis_als_erledigt_markieren(ereignis_id)
+            self.label_status.configure(text=f"✓ Ereignis #{ereignis_id} als erledigt markiert - {self.get_time()}")
+            # Dashboard neu laden
+            if self.current_view == "dashboard":
+                self.refresh_dashboard()
+        except Exception as e:
+            self.label_status.configure(text=f"❌ Fehler beim Erledigen: {e}")
+    
+    def _ereignis_wiederoeffnen(self, ereignis_id):
+        """Öffnet ein erledigtes Ereignis wieder"""
+        try:
+            self.locked_db.ereignis_wiederoeffnen(ereignis_id)
+            self.label_status.configure(text=f"↻ Ereignis #{ereignis_id} wieder geöffnet - {self.get_time()}")
+            # Dashboard neu laden
+            if self.current_view == "dashboard":
+                self.refresh_dashboard()
+        except Exception as e:
+            self.label_status.configure(text=f"❌ Fehler beim Wiedereröffnen: {e}")
+    
+    def _ereignis_endgueltig_loeschen(self, ereignis_id):
+        """Löscht ein Ereignis endgültig (soft delete)"""
+        from tkinter import messagebox
+        if messagebox.askyesno("Ereignis löschen", f"Ereignis #{ereignis_id} wirklich löschen?\n\n(Wird als gelöscht markiert, aber nicht aus DB entfernt)"):
+            try:
+                self.db.ereignis_loeschen(ereignis_id)
+                self.label_status.configure(text=f"🗑️ Ereignis #{ereignis_id} gelöscht - {self.get_time()}")
+                if self.current_view == "dashboard":
+                    self.refresh_dashboard()
+            except Exception as e:
+                self.label_status.configure(text=f"❌ Fehler beim Löschen: {e}")
+    
+    def _ereignis_archivieren(self, ereignis_id):
+        """Archiviert ein erledigtes Ereignis"""
+        try:
+            conn = self.db._get_connection()
+            cursor = conn.cursor()
+            cursor.execute("UPDATE ereignisse SET status = 'archiviert' WHERE id = ?", (ereignis_id,))
+            conn.commit()
+            conn.close()
+            self.label_status.configure(text=f"📦 Ereignis #{ereignis_id} archiviert - {self.get_time()}")
+            if self.current_view == "dashboard":
+                self.refresh_dashboard()
+        except Exception as e:
+            self.label_status.configure(text=f"❌ Fehler beim Archivieren: {e}")
+    
+    def show_ereignis_bearbeiten_dialog(self, ereignis_id):
+        """Zeigt Dialog zum Bearbeiten eines Ereignisses"""
+        dialog = EreignisBearbeitenDialog(self, self.db, ereignis_id)
+        dialog.grab_set()
+        
+        # Nach Schließen Dashboard aktualisieren
+        if self.current_view == "dashboard":
+            self.refresh_dashboard()
+    
+    def show_ereignisse(self):
+        """Zeigt Ereignisse-Verwaltung mit Kachel-Design"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+            
+        self.clear_main_area()
+        self.current_view = "ereignisse"
+        self.label_status.configure(text="Ereignisse")
+        
+        # Header mit Buttons
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📋 Ereignisverwaltung",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Buttons rechts
+        button_frame = GUIBuilder.create_frame(header_frame)
+        button_frame.pack(side="right")
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "➕ Neues Ereignis",
+            self.neues_ereignis_dialog,
+            width=160,
+            height=40
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "✓ Erledigen",
+            self.ereignis_erledigen_dialog,
+            width=140,
+            height=40
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "↩️ Wiedereröffnen",
+            self.ereignis_wiederoeffnen_dialog,
+            width=160,
+            height=40
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "🗑️ Löschen",
+            self.ereignis_loeschen_dialog,
+            width=120,
+            height=40
+        ).pack(side="left", padx=5)
+        
+        # Scrollable Frame für Ereignisse
+        self.ereignisse_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.ereignisse_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.load_ereignisse()
+    
+    def load_ereignisse(self):
+        """Lädt alle offenen Ereignisse mit verbessertem Kachel-Design"""
+        # Alte Widgets löschen
+        for widget in self.ereignisse_scroll.winfo_children():
+            widget.destroy()
+        
+        ereignisse = self.dashboard_mgr.get_offene_ereignisse()
+        
+        if not ereignisse:
+            # Keine Ereignisse
+            no_events_frame = GUIBuilder.create_frame(self.ereignisse_scroll)
+            no_events_frame.configure(
+                fg_color=["#d4edda", "#1a4a2a"],
+                corner_radius=10
+            )
+            no_events_frame.pack(pady=20, padx=15, fill="x", ipady=25)
+            
+            GUIBuilder.create_label(
+                no_events_frame,
+                text="✓ Keine offenen Ereignisse vorhanden",
+                font_size=18,
+                bold=True
+            ).pack()
+            return
+        
+        # Statistik-Übersicht
+        stats = {
+            'gesamt': len(ereignisse),
+            'hoch': sum(1 for e in ereignisse if e['prioritaet'] == 'hoch'),
+            'normal': sum(1 for e in ereignisse if e['prioritaet'] == 'normal'),
+            'niedrig': sum(1 for e in ereignisse if e['prioritaet'] == 'niedrig')
+        }
+        
+        stats_container = GUIBuilder.create_frame(self.ereignisse_scroll)
+        stats_container.configure(fg_color=["#e8f4f8", "#1a3a4a"])
+        stats_container.pack(pady=(5, 15), fill="x", padx=10, ipady=12)
+        
+        GUIBuilder.create_label(
+            stats_container,
+            text=f"📊 {stats['gesamt']} offene Ereignisse",
+            font_size=18,
+            bold=True
+        ).pack()
+        
+        # Prioritäts-Statistik
+        prio_frame = GUIBuilder.create_frame(self.ereignisse_scroll)
+        prio_frame.pack(pady=(0, 15), fill="x", padx=15)
+        
+        prio_stats = [
+            ("🔴 Hoch", stats['hoch'], "#dc3545"),
+            ("🟡 Normal", stats['normal'], "#ffc107"),
+            ("🟢 Niedrig", stats['niedrig'], "#28a745")
+        ]
+        
+        for label, count, color in prio_stats:
+            stat_card = GUIBuilder.create_frame(prio_frame)
+            stat_card.configure(
+                fg_color=color,
+                border_width=0,
+                corner_radius=8
+            )
+            stat_card.pack(side="left", padx=5, ipadx=18, ipady=10)
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=str(count),
+                font_size=24,
+                bold=True
+            ).pack()
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=label,
+                font_size=11
+            ).pack()
+        
+        # Ereignisse nach Kategorie gruppieren
+        allgemeine_ereignisse = [e for e in ereignisse if e['kategorie'].lower() in ['allgemein', 'personal', 'infrastruktur', 'sonstiges']]
+        fahrzeug_ereignisse = [e for e in ereignisse if e['kategorie'].lower() == 'fahrzeug']
+        
+        # Allgemeine Ereignisse
+        if allgemeine_ereignisse:
+            allgemein_header = GUIBuilder.create_frame(self.ereignisse_scroll)
+            allgemein_header.configure(fg_color=["#d1ecf1", "#1a3a4a"])
+            allgemein_header.pack(pady=(10, 8), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                allgemein_header,
+                text=f"📄 ALLGEMEINE EREIGNISSE ({len(allgemeine_ereignisse)})",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            # Container für Ereigniskacheln
+            ereignis_container = GUIBuilder.create_frame(self.ereignisse_scroll)
+            ereignis_container.pack(pady=(0, 15), fill="x", padx=15)
+            
+            for e in allgemeine_ereignisse:
+                self._create_ereignis_kachel_compact(ereignis_container, e)
+        
+        # Fahrzeug-Ereignisse
+        if fahrzeug_ereignisse:
+            fahrzeug_header = GUIBuilder.create_frame(self.ereignisse_scroll)
+            fahrzeug_header.configure(fg_color=["#fff3cd", "#4a3a1a"])
+            fahrzeug_header.pack(pady=(10, 8), fill="x", padx=10, ipady=6)
+            
+            GUIBuilder.create_label(
+                fahrzeug_header,
+                text=f"🚗 FAHRZEUG-EREIGNISSE ({len(fahrzeug_ereignisse)})",
+                font_size=15,
+                bold=True
+            ).pack()
+            
+            # Container für Ereigniskacheln
+            fahrzeug_container = GUIBuilder.create_frame(self.ereignisse_scroll)
+            fahrzeug_container.pack(pady=(0, 15), fill="x", padx=15)
+            
+            for e in fahrzeug_ereignisse:
+                self._create_ereignis_kachel_compact(fahrzeug_container, e)
+    
+    def show_offen(self):
+        """Zeigt AOCC-Ansicht (nur offene Ereignisse, einfach)"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+            
+        self.clear_main_area()
+        self.current_view = "offen"
+        self.label_status.configure(text="Offene Ereignisse (AOCC)")
+        
+        # Scrollable Frame
+        scroll = ctk.CTkScrollableFrame(self.main_frame, width=1100, height=700)
+        scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Alle offenen Ereignisse laden
+        ereignisse = self.dashboard_mgr.get_offene_ereignisse()
+        
+        if not ereignisse:
+            GUIBuilder.create_label(
+                scroll,
+                text="✓ Keine offenen Ereignisse",
+                font_size=18
+            ).pack(pady=50)
+            return
+        
+        # Einfach alle Ereignisse auflisten
+        for e in ereignisse:
+            self._create_ereignis_kachel_compact(scroll, e)
+    
+    def show_fahrzeuge(self):
+        """Zeigt Fahrzeugverwaltung mit Kachel-Design"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+            
+        self.clear_main_area()
+        self.current_view = "fahrzeuge"
+        self.label_status.configure(text="Fahrzeuge")
+        
+        # Header mit Buttons
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="🚗 Fahrzeugverwaltung",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Buttons rechts
+        button_frame = GUIBuilder.create_frame(header_frame)
+        button_frame.pack(side="right")
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "➕ Fahrzeug hinzufügen",
+            self.fahrzeug_hinzufuegen_dialog,
+            width=180
+        ).pack(side="left", padx=5)
+        
+        # Scrollable Frame für Fahrzeuge
+        self.fahrzeuge_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.fahrzeuge_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.load_fahrzeuge()
+    
+    def load_fahrzeuge(self):
+        """Lädt alle Fahrzeuge in Kachel-Design"""
+        # Alte Widgets löschen
+        for widget in self.fahrzeuge_scroll.winfo_children():
+            widget.destroy()
+        
+        data = self.dashboard_mgr.get_fahrzeuge_uebersicht()
+        
+        # Statistik-Übersicht
+        stats_container = GUIBuilder.create_frame(self.fahrzeuge_scroll)
+        stats_container.configure(fg_color=["#e8f4f8", "#1a3a4a"])
+        stats_container.pack(pady=(5, 20), fill="x", padx=10, ipady=15)
+        
+        GUIBuilder.create_label(
+            stats_container,
+            text=f"📊 {data['gesamt']} Fahrzeuge gesamt",
+            font_size=18,
+            bold=True
+        ).pack()
+        
+        # Kompakte Statistik
+        stats_frame = GUIBuilder.create_frame(self.fahrzeuge_scroll)
+        stats_frame.pack(pady=(0, 20), fill="x", padx=15)
+        
+        stats = [
+            ("Fahrbereit", data['fahrbereit'], "#28a745"),
+            ("Werkstatt", data['werkstatt'], "#ffc107"),
+            ("Wartung", data['wartung'], "#17a2b8"),
+            ("Defekt", data['defekt'], "#dc3545")
+        ]
+        
+        for label, count, color in stats:
+            stat_card = GUIBuilder.create_frame(stats_frame)
+            stat_card.configure(
+                fg_color=color,
+                border_width=0,
+                corner_radius=8
+            )
+            stat_card.pack(side="left", padx=6, ipadx=18, ipady=12)
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=str(count),
+                font_size=26,
+                bold=True
+            ).pack()
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=label,
+                font_size=11
+            ).pack()
+        
+        # Fahrzeuge nach Kategorien gruppieren
+        bulmor_fahrzeuge = [fz for fz in data['liste'] if fz.get('kategorie', '').lower() == 'bulmor']
+        einsatz_fahrzeuge = [fz for fz in data['liste'] if fz.get('kategorie', '').lower() == 'einsatz']
+        sonder_fahrzeuge = [fz for fz in data['liste'] if fz.get('kategorie', '').lower() not in ['bulmor', 'einsatz']]
+        
+        # BULMOR-Fahrzeuge
+        if bulmor_fahrzeuge:
+            self._create_fahrzeuge_kategorie_section(
+                self.fahrzeuge_scroll,
+                "🚑 BULMOR-FAHRZEUGE",
+                bulmor_fahrzeuge,
+                ["#fff3cd", "#4a3a1a"]
+            )
+        
+        # Einsatzfahrzeuge
+        if einsatz_fahrzeuge:
+            self._create_fahrzeuge_kategorie_section(
+                self.fahrzeuge_scroll,
+                "🚗 EINSATZFAHRZEUGE",
+                einsatz_fahrzeuge,
+                ["#d4edda", "#1a4a2a"]
+            )
+        
+        # Sonderfahrzeuge
+        if sonder_fahrzeuge:
+            self._create_fahrzeuge_kategorie_section(
+                self.fahrzeuge_scroll,
+                "🚙 SONDERFAHRZEUGE",
+                sonder_fahrzeuge,
+                ["#e3f2fd", "#1a3a4a"]
+            )
+    
+    def _create_fahrzeuge_kategorie_section(self, parent, titel, fahrzeuge, header_color):
+        """Erstellt eine Kategorie-Sektion für Fahrzeuge"""
+        # Header
+        header = GUIBuilder.create_frame(parent)
+        header.configure(fg_color=header_color)
+        header.pack(pady=(15, 12), fill="x", padx=10, ipady=8)
+        
+        GUIBuilder.create_label(
+            header,
+            text=titel,
+            font_size=16,
+            bold=True
+        ).pack()
+        
+        # Container für Fahrzeug-Kacheln (mehrzeilig)
+        container = GUIBuilder.create_frame(parent)
+        container.pack(pady=(0, 15), fill="both", padx=15)
+        
+        # Grid-Layout: 3 Kacheln pro Zeile (größer)
+        current_row = None
+        kacheln_pro_zeile = 0
+        max_kacheln = 3
+        
+        for idx, fzg in enumerate(fahrzeuge):
+            if kacheln_pro_zeile == 0:
+                current_row = GUIBuilder.create_frame(container)
+                current_row.pack(fill="x", pady=5)
+            
+            self._create_fahrzeug_detail_kachel(current_row, fzg)
+            kacheln_pro_zeile += 1
+            
+            if kacheln_pro_zeile >= max_kacheln:
+                kacheln_pro_zeile = 0
+    
+    def _create_fahrzeug_detail_kachel(self, parent, fahrzeug):
+        """Erstellt eine detaillierte Fahrzeug-Kachel mit gleichen Funktionen wie im Dashboard"""
+        status_colors = {
+            'fahrbereit': '#28a745',
+            'werkstatt': '#ffc107',
+            'wartung': '#17a2b8',
+            'defekt': '#dc3545'
+        }
+        
+        status_icons = {
+            'fahrbereit': '✓',
+            'werkstatt': '🔧',
+            'wartung': '⚙️',
+            'defekt': '❌'
+        }
+        
+        # Kachel-Frame (größer)
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            border_width=3,
+            border_color=status_colors.get(fahrzeug['status'], '#cccccc'),
+            corner_radius=10,
+            width=340,
+            height=220,
+            fg_color=["#ffffff", "#2b2b2b"]
+        )
+        card.pack(side="left", padx=12, pady=8, ipadx=15, ipady=15)
+        card.pack_propagate(False)
+        
+        # Content
+        content_frame = GUIBuilder.create_frame(card)
+        content_frame.configure(fg_color="transparent")
+        content_frame.pack(expand=True, fill="both")
+        
+        # Kennzeichen (größer und prominent)
+        GUIBuilder.create_label(
+            content_frame,
+            text=fahrzeug['kennzeichen'],
+            font_size=20,
+            bold=True
+        ).pack(pady=(5, 2))
+        
+        # Typ
+        GUIBuilder.create_label(
+            content_frame,
+            text=fahrzeug['typ'],
+            font_size=12
+        ).pack(pady=(0, 10))
+        
+        # Status-Badge (größer)
+        status_frame = GUIBuilder.create_frame(content_frame)
+        status_frame.configure(
+            fg_color=status_colors.get(fahrzeug['status'], '#cccccc'),
+            corner_radius=6
+        )
+        status_frame.pack(fill="x", pady=6, ipady=6)
+        
+        status_text = f"{status_icons.get(fahrzeug['status'], '?')} {fahrzeug['status'].upper()}"
+        GUIBuilder.create_label(
+            status_frame,
+            text=status_text,
+            font_size=13,
+            bold=True
+        ).pack()
+        
+        # Kategorie-Badge
+        if fahrzeug.get('kategorie'):
+            kat_colors = {
+                'bulmor': ['#fff3cd', '#4a3a1a'],
+                'einsatz': ['#d4edda', '#1a4a2a'],
+                'sonder': ['#e3f2fd', '#1a3a4a']
+            }
+            kat_bg = kat_colors.get(fahrzeug['kategorie'].lower(), ['#e9ecef', '#3a3a3a'])
+            
+            kat_frame = GUIBuilder.create_frame(content_frame)
+            kat_frame.configure(
+                fg_color=kat_bg,
+                corner_radius=5
+            )
+            kat_frame.pack(pady=4, ipady=3, ipadx=10)
+            
+            GUIBuilder.create_label(
+                kat_frame,
+                text=fahrzeug['kategorie'].upper(),
+                font_size=10,
+                bold=True
+            ).pack()
+        
+        # Notizen (falls vorhanden)
+        if fahrzeug.get('notizen'):
+            notiz_text = fahrzeug['notizen'][:35] + "..." if len(fahrzeug['notizen']) > 35 else fahrzeug['notizen']
+            GUIBuilder.create_label(
+                content_frame,
+                text=f"📝 {notiz_text}",
+                font_size=9
+            ).pack(pady=(6, 4))
+        
+        # Button-Leiste
+        button_bar = GUIBuilder.create_frame(content_frame)
+        button_bar.configure(fg_color="transparent")
+        button_bar.pack(pady=(8, 0), fill="x")
+        
+        # Details-Button
+        GUIBuilder.create_button(
+            button_bar,
+            text="📋 Details & Historie",
+            command=lambda: self.show_fahrzeug_historie_dialog(fahrzeug['id']),
+            fg_color="#0d6efd",
+            hover_color="#0a58ca",
+            width=140,
+            height=30,
+            font_size=11
+        ).pack(side="left", padx=2)
+        
+        # Status ändern Button
+        GUIBuilder.create_button(
+            button_bar,
+            text="🔄 Status",
+            command=lambda: self._show_fahrzeug_status_dialog(fahrzeug['id']),
+            fg_color="#6c757d",
+            hover_color="#5a6268",
+            width=90,
+            height=30,
+            font_size=11
+        ).pack(side="left", padx=2)
+    
+    def _show_fahrzeug_status_dialog(self, fahrzeug_id):
+        """Wrapper für Fahrzeug-Status-Änderungs-Dialog"""
+        self.fahrzeug_status_aendern_dialog(fahrzeug_id)
+    
+    def show_mitarbeiter(self):
+        """Zeigt Mitarbeiterverwaltung mit Dienstplan-Daten"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+            
+        self.clear_main_area()
+        self.current_view = "mitarbeiter"
+        self.label_status.configure(text="Mitarbeiter")
+        
+        # Header mit Buttons
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="👥 Mitarbeiterübersicht",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Buttons rechts
+        button_frame = GUIBuilder.create_frame(header_frame)
+        button_frame.pack(side="right")
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "📄 Stärkemeldung (Word)",
+            self.export_staerkemeldung,
+            width=200
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "➕ Mitarbeiter hinzufügen",
+            self.mitarbeiter_hinzufuegen_dialog,
+            width=200
+        ).pack(side="left", padx=5)
+        
+        # Scrollable Frame für Mitarbeiter
+        self.mitarbeiter_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.mitarbeiter_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.load_mitarbeiter()
+    
+    def load_mitarbeiter(self):
+        """Lädt Mitarbeiter aus Dienstplan"""
+        # Alte Widgets löschen
+        for widget in self.mitarbeiter_scroll.winfo_children():
+            widget.destroy()
+        
+        # Dienstplan-Daten laden
+        dienstplan_data = self.dashboard_mgr.get_dienstplan_heute()
+        
+        if not dienstplan_data['vorhanden']:
+            # Kein Dienstplan vorhanden
+            no_plan_frame = GUIBuilder.create_frame(self.mitarbeiter_scroll)
+            no_plan_frame.configure(
+                fg_color=["#f8d7da", "#4a1a1a"],
+                corner_radius=10
+            )
+            no_plan_frame.pack(pady=50, padx=50, fill="both", expand=True, ipady=50)
+            
+            GUIBuilder.create_label(
+                no_plan_frame,
+                text="⚠️ Kein Dienstplan geladen",
+                font_size=22,
+                bold=True
+            ).pack(pady=20)
+            
+            GUIBuilder.create_label(
+                no_plan_frame,
+                text="Bitte laden Sie zuerst einen Dienstplan über\n'Einstellungen → 📋 Dienstplan laden'.",
+                font_size=16
+            ).pack()
+            return
+        
+        # Statistik-Übersicht
+        stats_container = GUIBuilder.create_frame(self.mitarbeiter_scroll)
+        stats_container.configure(fg_color=["#e8f4f8", "#1a3a4a"])
+        stats_container.pack(pady=(5, 20), fill="x", padx=10, ipady=15)
+        
+        GUIBuilder.create_label(
+            stats_container,
+            text=f"📊 Dienstplan: {dienstplan_data['dateiname']}",
+            font_size=18,
+            bold=True
+        ).pack()
+        
+        # Kompakte Statistik
+        stats_frame = GUIBuilder.create_frame(self.mitarbeiter_scroll)
+        stats_frame.pack(pady=(0, 20), fill="x", padx=15)
+        
+        stats = [
+            ("Betreuer", len(dienstplan_data['betreuer']), "#28a745"),
+            ("Dispo", len(dienstplan_data['dispo']), "#17a2b8"),
+            ("Krankmeldungen", len(dienstplan_data['kranke']), "#dc3545")
+        ]
+        
+        for label, count, color in stats:
+            stat_card = GUIBuilder.create_frame(stats_frame)
+            stat_card.configure(
+                fg_color=color,
+                border_width=0,
+                corner_radius=8
+            )
+            stat_card.pack(side="left", padx=8, ipadx=30, ipady=15)
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=str(count),
+                font_size=28,
+                bold=True
+            ).pack()
+            
+            GUIBuilder.create_label(
+                stat_card,
+                text=label,
+                font_size=12
+            ).pack()
+        
+        # DISPO-MITARBEITER
+        if dienstplan_data['dispo']:
+            self._create_mitarbeiter_kategorie_section(
+                self.mitarbeiter_scroll,
+                "📞 DISPOSITION",
+                dienstplan_data['dispo'],
+                ["#cfe2f3", "#1a3a4a"],
+                "#17a2b8"
+            )
+        
+        # BETREUER
+        if dienstplan_data['betreuer']:
+            self._create_mitarbeiter_kategorie_section(
+                self.mitarbeiter_scroll,
+                "👥 BETREUER",
+                dienstplan_data['betreuer'],
+                ["#d4edda", "#1a4a2a"],
+                "#28a745"
+            )
+        
+        # KRANKMELDUNGEN
+        if dienstplan_data['kranke']:
+            krank_header = GUIBuilder.create_frame(self.mitarbeiter_scroll)
+            krank_header.configure(fg_color=["#f8d7da", "#4a1a1a"])
+            krank_header.pack(pady=(15, 12), fill="x", padx=10, ipady=8)
+            
+            GUIBuilder.create_label(
+                krank_header,
+                text="🤒 KRANKMELDUNGEN",
+                font_size=16,
+                bold=True
+            ).pack()
+            
+            krank_container = GUIBuilder.create_frame(self.mitarbeiter_scroll)
+            krank_container.pack(pady=(0, 20), fill="both", padx=15)
+            
+            current_row = None
+            kacheln_pro_zeile = 0
+            
+            for idx, person in enumerate(dienstplan_data['kranke']):
+                if kacheln_pro_zeile == 0:
+                    current_row = GUIBuilder.create_frame(krank_container)
+                    current_row.pack(fill="x", pady=5)
+                
+                krank_card = GUIBuilder.create_frame(current_row)
+                krank_card.configure(
+                    border_width=2,
+                    border_color=["#dc3545", "#a02030"],
+                    corner_radius=8,
+                    width=250,
+                    height=100
+                )
+                krank_card.pack(side="left", padx=10, ipadx=15, ipady=12)
+                krank_card.pack_propagate(False)
+                
+                GUIBuilder.create_label(
+                    krank_card,
+                    text=person['anzeigename'],
+                    font_size=16,
+                    bold=True
+                ).pack(pady=20)
+                
+                GUIBuilder.create_label(
+                    krank_card,
+                    text="🤒 KRANK",
+                    font_size=12
+                ).pack()
+                
+                kacheln_pro_zeile += 1
+                if kacheln_pro_zeile >= 4:
+                    kacheln_pro_zeile = 0
+    
+    def _create_mitarbeiter_kategorie_section(self, parent, titel, mitarbeiter_liste, header_color, badge_color):
+        """Erstellt eine Kategorie-Sektion für Mitarbeiter"""
+        # Header
+        header = GUIBuilder.create_frame(parent)
+        header.configure(fg_color=header_color)
+        header.pack(pady=(15, 12), fill="x", padx=10, ipady=8)
+        
+        GUIBuilder.create_label(
+            header,
+            text=titel,
+            font_size=16,
+            bold=True
+        ).pack()
+        
+        # Container für Mitarbeiter-Kacheln
+        container = GUIBuilder.create_frame(parent)
+        container.pack(pady=(0, 20), fill="both", padx=15)
+        
+        # Grid-Layout: 4 Kacheln pro Zeile
+        current_row = None
+        kacheln_pro_zeile = 0
+        
+        for idx, person in enumerate(mitarbeiter_liste):
+            if kacheln_pro_zeile == 0:
+                current_row = GUIBuilder.create_frame(container)
+                current_row.pack(fill="x", pady=5)
+            
+            self._create_dienstplan_mitarbeiter_kachel(current_row, person, badge_color)
+            kacheln_pro_zeile += 1
+            
+            if kacheln_pro_zeile >= 4:
+                kacheln_pro_zeile = 0
+    
+    def _create_dienstplan_mitarbeiter_kachel(self, parent, person, badge_color):
+        """Erstellt eine schönere Mitarbeiter-Kachel aus Dienstplan"""
+        # Kachel mit Schatten-Effekt
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            border_width=2,
+            border_color=[badge_color, badge_color],
+            corner_radius=10,
+            width=260,
+            height=130,
+            fg_color=["#ffffff", "#2b2b2b"]
+        )
+        card.pack(side="left", padx=10, ipadx=15, ipady=12)
+        card.pack_propagate(False)
+        
+        # Name (größer und prominenter)
+        GUIBuilder.create_label(
+            card,
+            text=person['anzeigename'],
+            font_size=16,
+            bold=True
+        ).pack(pady=(5, 8))
+        
+        # Dienst-Kategorie Badge
+        if person.get('dienst_kategorie'):
+            kategorie_frame = GUIBuilder.create_frame(card)
+            kategorie_frame.configure(
+                fg_color=badge_color,
+                corner_radius=6
+            )
+            kategorie_frame.pack(pady=5, ipadx=12, ipady=5)
+            
+            GUIBuilder.create_label(
+                kategorie_frame,
+                text=person['dienst_kategorie'],
+                font_size=13,
+                bold=True
+            ).pack()
+        
+        # Dienstzeiten (größer und besser lesbar)
+        if person.get('start_zeit') and person.get('end_zeit'):
+            zeit_frame = GUIBuilder.create_frame(card)
+            zeit_frame.configure(
+                fg_color=["#f0f0f0", "#3a3a3a"],
+                corner_radius=5
+            )
+            zeit_frame.pack(pady=(8, 0), ipadx=10, ipady=4)
+            
+            GUIBuilder.create_label(
+                zeit_frame,
+                text=f"⏰ {person['start_zeit'][:5]} - {person['end_zeit'][:5]} Uhr",
+                font_size=11
+            ).pack()
+    
+    def export_staerkemeldung(self):
+        """Öffnet Dialog für Stärkemeldung-Export mit Vorschau"""
+        try:
+            # Dienstplan-Daten laden
+            dienstplan_data = self.dashboard_mgr.get_dienstplan_heute()
+            
+            if not dienstplan_data['vorhanden']:
+                messagebox.showwarning(
+                    "Kein Dienstplan",
+                    "Bitte laden Sie zuerst einen Dienstplan über\n'Einstellungen → 📋 Dienstplan laden'."
+                )
+                return
+            
+            # Parser für Export-Konfiguration erstellen
+            from Function.dienstplan_parser import DienstplanParser
+            excel_pfad = self.settings_mgr.get_dienstplan_pfad()
+            parser = DienstplanParser(excel_pfad) if excel_pfad else None
+            
+            # Zuerst Auswahl-Dialog: Aussortieren oder Manuell?
+            from Gui.staerkemeldung_dialog import StaerkemeldungAuswahlDialog
+            auswahl_dialog = StaerkemeldungAuswahlDialog(self, dienstplan_data)
+            self.wait_window(auswahl_dialog)
+            
+            # Wenn Auswahl getroffen wurde, Export-Dialog öffnen
+            if auswahl_dialog.result:
+                try:
+                    dialog = StaerkemeldungExportDialog(self, dienstplan_data, modus=auswahl_dialog.result, parser=parser, settings_mgr=self.settings_mgr)
+                    dialog.grab_set()
+                except Exception as dialog_error:
+                    # Detaillierter Fehler mit Traceback
+                    import traceback
+                    fehler_details = traceback.format_exc()
+                    print(f"❌ FEHLER beim Öffnen des Export-Dialogs:\n{fehler_details}")
+                    
+                    # Zeige Fehlermeldung mit mehr Details
+                    messagebox.showerror(
+                        "Export-Dialog Fehler", 
+                        f"Fehler beim Öffnen des Dialogs:\n\n{str(dialog_error)}\n\nDetails in der Konsole."
+                    )
+            
+        except Exception as e:
+            import traceback
+            print(f"❌ EXPORT FEHLER:\n{traceback.format_exc()}")
+            messagebox.showerror("Fehler", f"Export fehlgeschlagen:\n{e}")
+    
+    def show_scan(self):
+        """Zeigt Scan-Kacheln für Email-Entwürfe"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "scan"
+        self.label_status.configure(text="📧 Scan - Email-Entwürfe")
+        
+        # Header mit Buttons
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📧 Scan - Email-Entwürfe",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # "Kachel erstellen" Button
+        GUIBuilder.create_button(
+            header_frame,
+            text="➕ Kachel erstellen",
+            command=self.create_scan_kachel,
+            width=180,
+            height=45,
+            font_size=14,
+            fg_color="#007bff",
+            hover_color="#0056b3"
+        ).pack(side="right", padx=5)
+        
+        # Scrollable Frame für Scan-Kacheln
+        self.scan_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.scan_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.load_scan_kacheln()
+    
+    def load_scan_kacheln(self):
+        """Lädt Scan-Kacheln aus Datenbank"""
+        # Alte Widgets löschen
+        for widget in self.scan_scroll.winfo_children():
+            widget.destroy()
+        
+        kacheln = self.db.get_all_scan_kacheln()
+        
+        if not kacheln:
+            info_label = GUIBuilder.create_label(
+                self.scan_scroll,
+                text="Noch keine Scan-Kacheln vorhanden.\nErstellen Sie eine neue Kachel mit dem Button oben.",
+                font_size=14
+            )
+            info_label.pack(pady=50)
+            return
+        
+        # Kacheln anzeigen
+        for kachel in kacheln:
+            self._create_scan_kachel_widget(self.scan_scroll, kachel)
+    
+    def _create_scan_kachel_widget(self, parent, kachel):
+        """Erstellt Widget für eine Scan-Kachel"""
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            border_width=2,
+            border_color=["#3a7ebf", "#1f538d"],
+            fg_color=["#ffffff", "#2b2b2b"],
+            corner_radius=10,
+            cursor="hand2"
+        )
+        card.pack(fill="x", pady=8, padx=10, ipady=15)
+        
+        # Icon basierend auf Typ
+        icon = "📧" if kachel['typ'] == 'email' else "📄"
+        
+        # Content Frame
+        content_frame = GUIBuilder.create_frame(card)
+        content_frame.pack(fill="x", padx=15, pady=10)
+        
+        # Linke Seite: Icon und Name
+        left_frame = GUIBuilder.create_frame(content_frame)
+        left_frame.pack(side="left", fill="both", expand=True)
+        
+        icon_label = GUIBuilder.create_label(
+            left_frame,
+            text=icon,
+            font_size=36
+        )
+        icon_label.pack(side="left", padx=(0, 15))
+        
+        name_label = GUIBuilder.create_label(
+            left_frame,
+            text=kachel['name'],
+            font_size=18,
+            bold=True
+        )
+        name_label.pack(side="left")
+        
+        # Rechte Seite: Buttons
+        right_frame = GUIBuilder.create_frame(content_frame)
+        right_frame.pack(side="right")
+        
+        # Öffnen Button
+        GUIBuilder.create_button(
+            right_frame,
+            text="📧 Email erstellen",
+            command=lambda: self.open_scan_email_dialog(kachel),
+            width=160,
+            height=40,
+            font_size=13,
+            fg_color="#28a745",
+            hover_color="#218838"
+        ).pack(side="left", padx=5)
+        
+        # Löschen Button
+        GUIBuilder.create_button(
+            right_frame,
+            text="🗑️",
+            command=lambda: self.delete_scan_kachel(kachel['id']),
+            width=40,
+            height=40,
+            font_size=16,
+            fg_color="#dc3545",
+            hover_color="#c82333"
+        ).pack(side="left", padx=5)
+    
+    def create_scan_kachel(self):
+        """Öffnet Dialog zum Erstellen einer Scan-Kachel"""
+        from Gui.scan_kachel_dialog import ScanKachelDialog
+        dialog = ScanKachelDialog(self, self.db)
+        self.wait_window(dialog)
+        
+        # Kacheln neu laden
+        if self.current_view == "scan":
+            self.load_scan_kacheln()
+    
+    def delete_scan_kachel(self, kachel_id):
+        """Löscht eine Scan-Kachel"""
+        if messagebox.askyesno("Bestätigung", "Möchten Sie diese Kachel wirklich löschen?"):
+            self.db.delete_scan_kachel(kachel_id)
+            self.load_scan_kacheln()
+    
+    def open_scan_email_dialog(self, kachel):
+        """Öffnet Email-Dialog für Scan-Kachel"""
+        from Gui.scan_email_dialog import ScanEmailDialog
+        dialog = ScanEmailDialog(self, kachel)
+        self.wait_window(dialog)
+
+    def show_archiv(self):
+        """Zeigt Archiv"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+            
+        self.clear_main_area()
+        self.current_view = "archiv"
+        self.label_status.configure(text="Archiv")
+        
+        title = GUIBuilder.create_label(
+            self.main_frame,
+            text="Archiv",
+            font_size=24,
+            bold=True
+        )
+        title.pack(pady=(10, 20))
+        
+        # Archiv-Textbox
+        self.archiv_text = GUIBuilder.create_textbox(
+            self.main_frame,
+            width=1100,
+            height=650,
+            font_size=11
+        )
+        self.archiv_text.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Archiv laden
+        self.load_archiv()
+    
+    def show_19er(self):
+        """Zeigt 19er (Code 19) Ansicht"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "19er"
+        self.label_status.configure(text="Code 19")
+        
+        # Titel
+        title = GUIBuilder.create_label(
+            self.main_frame,
+            text="🚨 Code 19",
+            font_size=28,
+            bold=True
+        )
+        title.pack(pady=(20, 10))
+        
+        subtitle = GUIBuilder.create_label(
+            self.main_frame,
+            text="Verwaltung der Code 19-Liste (PRM-Service)",
+            font_size=14
+        )
+        subtitle.pack(pady=(0, 40))
+        
+        # Kacheln-Container
+        kacheln_frame = ctk.CTkFrame(self.main_frame, fg_color="transparent")
+        kacheln_frame.pack(pady=20, padx=20, fill="both", expand=True)
+        
+        # Grid-Konfiguration für Zentrierung
+        kacheln_frame.grid_columnconfigure(0, weight=1)
+        kacheln_frame.grid_columnconfigure(1, weight=1)
+        kacheln_frame.grid_columnconfigure(2, weight=1)
+        kacheln_frame.grid_rowconfigure(0, weight=1)
+        
+        # Kachel 1: Code 19 öffnen
+        kachel1 = ctk.CTkFrame(
+            kacheln_frame,
+            width=400,
+            height=300,
+            fg_color=("#e8f4f8", "#1f3a48"),
+            corner_radius=15
+        )
+        kachel1.grid(row=0, column=0, padx=20, pady=20, sticky="nsew")
+        kachel1.grid_propagate(False)
+        
+        icon1 = ctk.CTkLabel(
+            kachel1,
+            text="📊",
+            font=("Arial", 80)
+        )
+        icon1.pack(pady=(40, 20))
+        
+        title1 = ctk.CTkLabel(
+            kachel1,
+            text="Code 19 öffnen",
+            font=("Arial", 20, "bold")
+        )
+        title1.pack(pady=10)
+        
+        desc1 = ctk.CTkLabel(
+            kachel1,
+            text="Öffnet die Code 19 Excel-Datei\nzur Bearbeitung",
+            font=("Arial", 12),
+            text_color="gray"
+        )
+        desc1.pack(pady=10)
+        
+        button1 = ctk.CTkButton(
+            kachel1,
+            text="📊 Excel öffnen",
+            command=self.open_code19_excel,
+            width=200,
+            height=45,
+            font=("Arial", 14, "bold"),
+            fg_color="#1f538d",
+            hover_color="#144870"
+        )
+        button1.pack(pady=20)
+        
+        # Kachel 2: Code 19 Mail verschicken
+        kachel2 = ctk.CTkFrame(
+            kacheln_frame,
+            width=400,
+            height=300,
+            fg_color=("#f8e8e8", "#483a1f"),
+            corner_radius=15
+        )
+        kachel2.grid(row=0, column=2, padx=20, pady=20, sticky="nsew")
+        kachel2.grid_propagate(False)
+        
+        icon2 = ctk.CTkLabel(
+            kachel2,
+            text="📧",
+            font=("Arial", 80)
+        )
+        icon2.pack(pady=(40, 20))
+        
+        title2 = ctk.CTkLabel(
+            kachel2,
+            text="Code 19 verschicken",
+            font=("Arial", 20, "bold")
+        )
+        title2.pack(pady=10)
+        
+        desc2 = ctk.CTkLabel(
+            kachel2,
+            text="Erstellt Outlook-Mail mit\nCode 19-Liste als Anhang",
+            font=("Arial", 12),
+            text_color="gray"
+        )
+        desc2.pack(pady=10)
+        
+        button2 = ctk.CTkButton(
+            kachel2,
+            text="📧 Mail erstellen",
+            command=self.send_code19_mail,
+            width=200,
+            height=45,
+            font=("Arial", 14, "bold"),
+            fg_color="#8d1f1f",
+            hover_color="#701414"
+        )
+        button2.pack(pady=20)
+    
+    def open_code19_excel(self):
+        """Öffnet Code 19 Excel-Datei"""
+        excel_path = Path(r"C:\Users\DRKairport\OneDrive - Deutsches Rotes Kreuz - Kreisverband Köln e.V\Dateien von Erste-Hilfe-Station-Flughafen - DRK Köln e.V_ - !Gemeinsam.26\00_CODE 19\Code 19.xlsx")
+        
+        if not excel_path.exists():
+            messagebox.showerror(
+                "Fehler",
+                f"Code 19 Datei nicht gefunden:\n{excel_path}"
+            )
+            return
+        
+        try:
+            # Öffne Excel-Datei mit Standardprogramm
+            os.startfile(str(excel_path))
+            messagebox.showinfo(
+                "Erfolg",
+                "Code 19 Excel-Datei wurde geöffnet!"
+            )
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Öffnen der Excel-Datei:\n{str(e)}"
+            )
+    
+    def send_code19_mail(self):
+        """Öffnet Dialog zum Erstellen der Code 19 Mail"""
+        try:
+            dialog = Code19MailDialog(self, settings_mgr=self.settings_mgr)
+            dialog.focus()
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Öffnen des Mail-Dialogs:\n{str(e)}"
+            )
+    
+    def show_checklisten(self):
+        """Zeigt Checklisten und AOCC (jetzt einfach nur Toggle)"""
+        # Nur noch Toggle-Funktion - ruft toggle_checklisten auf
+        self.toggle_checklisten()
+        
+        self.clear_main_area()
+        self.current_view = "checklisten"
+        self.label_status.configure(text="Checklisten und AOCC")
+        self.checklisten_content_visible = True
+        
+        # Header mit Buttons
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📄 Checklisten und AOCC",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # "Alle drucken" Button
+        GUIBuilder.create_button(
+            header_frame,
+            text="🖨️ Alle drucken (außer AOCC Lagebericht)",
+            command=self.drucke_alle_drucksachen,
+            width=300,
+            height=45,
+            font_size=14,
+            fg_color="#28a745",
+            hover_color="#218838"
+        ).pack(side="right", padx=5)
+        
+        # Scrollable Frame für Dateikacheln
+        self.drucksachen_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            width=1100,
+            height=650
+        )
+        self.drucksachen_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.load_drucksachen()
+    
+    def show_aocc_view(self):
+        """Zeigt AOCC Lagebericht als einzelne Kachel mit Einstellungs-basiertem Pfad"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "aocc"
+        self.label_status.configure(text="AOCC Lagebericht")
+        
+        # Header
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📊 AOCC Lagebericht",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Content Frame
+        content_frame = GUIBuilder.create_frame(self.main_frame)
+        content_frame.pack(pady=20, padx=50, fill="both", expand=True)
+        
+        # AOCC-Datei aus Einstellungen laden
+        from Function.settings_manager import SettingsManager
+        from pathlib import Path
+        settings = SettingsManager()
+        aocc_pfad = Path(settings.get_aocc_pfad())
+        
+        if aocc_pfad.exists():
+            # Große Kachel für AOCC
+            aocc_card = GUIBuilder.create_frame(content_frame)
+            aocc_card.configure(
+                border_width=3,
+                border_color=["#007bff", "#0056b3"],
+                corner_radius=15,
+                fg_color=["#e7f3ff", "#1a3a4a"],
+                cursor="hand2"
+            )
+            aocc_card.pack(pady=20, padx=50, ipadx=40, ipady=30)
+            
+            # Icon
+            icon_label = GUIBuilder.create_label(
+                aocc_card,
+                text="📊",
+                font_size=72
+            )
+            icon_label.pack(pady=(10, 10))
+            
+            # Titel
+            titel_label = GUIBuilder.create_label(
+                aocc_card,
+                text=aocc_pfad.name,
+                font_size=20,
+                bold=True
+            )
+            titel_label.pack(pady=(0, 5))
+            
+            # Dateigröße
+            try:
+                groesse = aocc_pfad.stat().st_size
+                groesse_mb = groesse / (1024 * 1024)
+                groesse_text = f"{groesse_mb:.2f} MB"
+            except:
+                groesse_text = "Unbekannt"
+            
+            groesse_label = GUIBuilder.create_label(
+                aocc_card,
+                text=f"Größe: {groesse_text}",
+                font_size=12
+            )
+            groesse_label.pack(pady=(0, 15))
+            
+            # Öffnen-Button
+            oeffnen_btn = GUIBuilder.create_button(
+                aocc_card,
+                text="📂 Datei öffnen",
+                command=lambda: self._oeffne_datei(aocc_pfad),
+                width=200,
+                height=50,
+                font_size=16,
+                fg_color="#28a745",
+                hover_color="#218838"
+            )
+            oeffnen_btn.pack(pady=(0, 10))
+            
+            # Hover-Effekt
+            def on_enter(e):
+                aocc_card.configure(fg_color=["#d0e7ff", "#2a4a6a"])
+            
+            def on_leave(e):
+                aocc_card.configure(fg_color=["#e7f3ff", "#1a3a4a"])
+            
+            aocc_card.bind("<Enter>", on_enter)
+            aocc_card.bind("<Leave>", on_leave)
+            
+        else:
+            # Datei nicht gefunden
+            error_label = GUIBuilder.create_label(
+                content_frame,
+                text=f"❌ Datei nicht gefunden:\n{aocc_pfad}\n\nPfad in Einstellungen anpassen.",
+                font_size=14
+            )
+            error_label.pack(pady=50)
+    
+    def show_checklisten_view(self):
+        """Zeigt alle Dateien aus dem Drucksachen-Ordner als Kacheln"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "checklisten"
+        self.label_status.configure(text="Checklisten / Drucksachen")
+        
+        # Header
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📄 Checklisten / Drucksachen",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Drucksachen-Ordner aus Einstellungen
+        from Function.settings_manager import SettingsManager
+        from pathlib import Path
+        settings = SettingsManager()
+        drucksachen_pfad = Path(settings.get_drucksachen_pfad())
+        
+        if not drucksachen_pfad.exists():
+            error_label = GUIBuilder.create_label(
+                self.main_frame,
+                text=f"❌ Ordner nicht gefunden:\n{drucksachen_pfad}\n\nPfad in Einstellungen anpassen.",
+                font_size=14
+            )
+            error_label.pack(pady=50)
+            return
+        
+        # Scrollbarer Content-Bereich
+        content_scroll = ctk.CTkScrollableFrame(
+            self.main_frame,
+            fg_color="transparent"
+        )
+        content_scroll.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Grid-Layout für Kacheln
+        content_scroll.grid_columnconfigure(0, weight=1)
+        content_scroll.grid_columnconfigure(1, weight=1)
+        content_scroll.grid_columnconfigure(2, weight=1)
+        
+        # Alle Dateien im Ordner laden
+        dateien = []
+        for datei in drucksachen_pfad.iterdir():
+            if datei.is_file():
+                dateien.append(datei)
+        
+        # Sortiere nach Name
+        dateien.sort(key=lambda x: x.name.lower())
+        
+        if not dateien:
+            info_label = GUIBuilder.create_label(
+                content_scroll,
+                text="Keine Dateien im Drucksachen-Ordner gefunden.",
+                font_size=14
+            )
+            info_label.grid(row=0, column=0, columnspan=3, pady=20)
+            return
+        
+        # Kacheln erstellen
+        row, col = 0, 0
+        for datei in dateien:
+            self._create_file_tile(content_scroll, datei, row, col)
+            col += 1
+            if col > 2:  # Max 3 Kacheln pro Zeile
+                col = 0
+                row += 1
+    
+    def _create_file_tile(self, parent, datei_pfad, row, col):
+        """Erstellt eine Datei-Kachel"""
+        # Icon basierend auf Dateityp
+        suffix = datei_pfad.suffix.lower()
+        if suffix == '.pdf':
+            icon = "📕"
+            color = ["#dc3545", "#b02a37"]
+        elif suffix in ['.docx', '.doc']:
+            icon = "📘"
+            color = ["#007bff", "#0056b3"]
+        elif suffix in ['.xlsx', '.xls', '.xlsm']:
+            icon = "📗"
+            color = ["#28a745", "#218838"]
+        else:
+            icon = "📄"
+            color = ["#6c757d", "#545b62"]
+        
+        # Kachel-Frame
+        tile = GUIBuilder.create_frame(parent)
+        tile.configure(
+            border_width=2,
+            border_color=color,
+            corner_radius=10,
+            fg_color=["#f8f9fa", "#2a2a2a"],
+            cursor="hand2"
+        )
+        tile.grid(row=row, column=col, padx=10, pady=10, sticky="nsew", ipadx=15, ipady=15)
+        
+        # Icon
+        icon_label = GUIBuilder.create_label(
+            tile,
+            text=icon,
+            font_size=48
+        )
+        icon_label.pack(pady=(10, 5))
+        
+        # Dateiname (gekürzt wenn zu lang)
+        name = datei_pfad.name
+        if len(name) > 25:
+            name = name[:22] + "..."
+        
+        name_label = GUIBuilder.create_label(
+            tile,
+            text=name,
+            font_size=12,
+            bold=True
+        )
+        name_label.pack(pady=(0, 10))
+        
+        # Button-Container
+        btn_frame = GUIBuilder.create_frame(tile)
+        btn_frame.configure(fg_color="transparent")
+        btn_frame.pack(pady=(0, 10))
+        
+        # Öffnen-Button
+        oeffnen_btn = GUIBuilder.create_button(
+            btn_frame,
+            text="📂 Öffnen",
+            command=lambda: self._oeffne_datei(datei_pfad),
+            width=100,
+            height=35,
+            font_size=12,
+            fg_color="#28a745",
+            hover_color="#218838"
+        )
+        oeffnen_btn.pack(side="left", padx=5)
+        
+        # Drucken-Button
+        drucken_btn = GUIBuilder.create_button(
+            btn_frame,
+            text="🖨️ Drucken",
+            command=lambda: self._drucke_datei(datei_pfad),
+            width=100,
+            height=35,
+            font_size=12,
+            fg_color="#007bff",
+            hover_color="#0056b3"
+        )
+        drucken_btn.pack(side="left", padx=5)
+        
+        # Hover-Effekt
+        def on_enter(e):
+            tile.configure(fg_color=["#e9ecef", "#3a3a3a"])
+        
+        def on_leave(e):
+            tile.configure(fg_color=["#f8f9fa", "#2a2a2a"])
+        
+        tile.bind("<Enter>", on_enter)
+        tile.bind("<Leave>", on_leave)
+    
+    def _oeffne_datei(self, datei_pfad):
+        """Öffnet eine Datei mit dem Standard-Programm"""
+        try:
+            os.startfile(str(datei_pfad))
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Öffnen der Datei:\n{str(e)}"
+            )
+    
+    def _drucke_datei(self, datei_pfad):
+        """Druckt eine Datei"""
+        try:
+            os.startfile(str(datei_pfad), "print")
+            messagebox.showinfo(
+                "Drucken",
+                f"Druckauftrag für '{datei_pfad.name}' wurde gesendet."
+            )
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Drucken der Datei:\n{str(e)}"
+            )
+    
+    def show_aocc(self):
+        """Zeigt AOCC Lagebericht als Kachel"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "aocc"
+        self.label_status.configure(text="AOCC Lagebericht")
+        
+        # Header
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📊 AOCC Lagebericht",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Content Frame
+        content_frame = GUIBuilder.create_frame(self.main_frame)
+        content_frame.pack(pady=20, padx=50, fill="both", expand=True)
+        
+        # AOCC-Datei als Kachel
+        from pathlib import Path
+        aocc_pfad = Path(__file__).parent.parent / "Daten" / "Drucksachen" / "AOCC Lagebericht.xlsm"
+        
+        if aocc_pfad.exists():
+            # Große Kachel für AOCC
+            aocc_card = GUIBuilder.create_frame(content_frame)
+            aocc_card.configure(
+                border_width=3,
+                border_color=["#007bff", "#0056b3"],
+                corner_radius=15,
+                fg_color=["#e7f3ff", "#1a3a4a"],
+                cursor="hand2"
+            )
+            aocc_card.pack(pady=20, padx=50, ipadx=40, ipady=30)
+            
+            # Icon
+            icon_label = GUIBuilder.create_label(
+                aocc_card,
+                text="📊",
+                font_size=72
+            )
+            icon_label.pack(pady=(10, 10))
+            
+            # Titel
+            titel_label = GUIBuilder.create_label(
+                aocc_card,
+                text="AOCC Lagebericht.xlsm",
+                font_size=20,
+                bold=True
+            )
+            titel_label.pack(pady=(0, 5))
+            
+            # Dateigröße
+            try:
+                groesse = aocc_pfad.stat().st_size
+                groesse_mb = groesse / (1024 * 1024)
+                groesse_text = f"{groesse_mb:.2f} MB"
+            except:
+                groesse_text = "Unbekannt"
+            
+            groesse_label = GUIBuilder.create_label(
+                aocc_card,
+                text=f"Größe: {groesse_text}",
+                font_size=12
+            )
+            groesse_label.pack(pady=(0, 15))
+            
+            # Öffnen-Button
+            oeffnen_btn = GUIBuilder.create_button(
+                aocc_card,
+                text="📂 Datei öffnen",
+                command=lambda: self._oeffne_aocc_datei(aocc_pfad),
+                width=200,
+                height=50,
+                font_size=16,
+                fg_color="#28a745",
+                hover_color="#218838"
+            )
+            oeffnen_btn.pack(pady=(0, 10))
+            
+            # Hover-Effekt
+            def on_enter(e):
+                aocc_card.configure(fg_color=["#d0e7ff", "#2a4a6a"])
+            
+            def on_leave(e):
+                aocc_card.configure(fg_color=["#e7f3ff", "#1a3a4a"])
+            
+            aocc_card.bind("<Enter>", on_enter)
+            aocc_card.bind("<Leave>", on_leave)
+            
+        else:
+            # Datei nicht gefunden
+            error_label = GUIBuilder.create_label(
+                content_frame,
+                text=f"❌ Datei nicht gefunden:\n{aocc_pfad}",
+                font_size=14
+            )
+            error_label.pack(pady=50)
+    
+    def show_sonderaufgaben(self):
+        """Zeigt Sonderaufgaben-Ansicht mit Excel-Integration"""
+        if not self.sub_nav_visible:
+            messagebox.showwarning("Hinweis", "Bitte zuerst Tagesübersicht aktivieren!")
+            return
+        
+        self.clear_main_area()
+        self.current_view = "sonderaufgaben"
+        self.label_status.configure(text="📝 Sonderaufgaben")
+        
+        # Header
+        header_frame = GUIBuilder.create_frame(self.main_frame)
+        header_frame.pack(pady=(10, 20), fill="x", padx=20)
+        
+        title = GUIBuilder.create_label(
+            header_frame,
+            text="📝 Sonderaufgaben",
+            font_size=24,
+            bold=True
+        )
+        title.pack(side="left")
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(header_frame)
+        button_frame.pack(side="right")
+        
+        GUIBuilder.create_button(
+            button_frame,
+            text="📂 Dienstplan laden",
+            command=self.load_dienstplan_for_sonderaufgaben,
+            width=160,
+            height=40,
+            font_size=13,
+            fg_color="#007bff",
+            hover_color="#0056b3"
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            text="💾 Speichern",
+            command=self.save_sonderaufgaben,
+            width=120,
+            height=40,
+            font_size=13,
+            fg_color="#28a745",
+            hover_color="#218838"
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            text="📄 Excel öffnen",
+            command=self.open_sonderaufgaben_excel,
+            width=140,
+            height=40,
+            font_size=13,
+            fg_color="#17a2b8",
+            hover_color="#138496"
+        ).pack(side="left", padx=5)
+        
+        # Content Frame mit Scrollable
+        content_frame = ctk.CTkScrollableFrame(self.main_frame)
+        content_frame.pack(fill="both", expand=True, padx=20, pady=10)
+        
+        # Content Area für Eingabemaske
+        self.sonderaufgaben_content = content_frame
+        
+        # Init vars
+        if not hasattr(self, 'sonderaufgaben_entries'):
+            self.sonderaufgaben_entries = {}
+        
+        if not hasattr(self, 'sonderaufgaben_mitarbeiter'):
+            self.sonderaufgaben_mitarbeiter = []
+            self.sonderaufgaben_bulmor = []
+        
+        # Eingabemaske erstellen
+        self.create_sonderaufgaben_form()
+    
+    def create_sonderaufgaben_form(self):
+        """Erstellt die Eingabemaske basierend auf Excel-Template"""
+        # Sicherstellen dass sonderaufgaben_content existiert
+        if not hasattr(self, 'sonderaufgaben_content') or self.sonderaufgaben_content is None:
+            return
+        
+        # Clear existing content
+        try:
+            for widget in self.sonderaufgaben_content.winfo_children():
+                widget.destroy()
+        except:
+            pass
+        
+        # Header mit Datum
+        from datetime import datetime
+        datum_heute = datetime.now().strftime('%d.%m.%Y')
+        
+        header_info = GUIBuilder.create_frame(self.sonderaufgaben_content)
+        header_info.pack(fill="x", pady=10)
+        
+        GUIBuilder.create_label(
+            header_info,
+            text=f"DRK KV Köln e.V. - Sonderaufgaben - Sanitätsstation CGN",
+            font_size=16,
+            bold=True
+        ).pack(pady=5)
+        
+        GUIBuilder.create_label(
+            header_info,
+            text=f"Datum: {datum_heute}",
+            font_size=14
+        ).pack(pady=5)
+        
+        # Eingabefelder basierend auf Excel-Struktur
+        self.sonderaufgaben_entries = {}
+        
+        # Sektion 1: Station-Aufgaben
+        section1 = GUIBuilder.create_frame(self.sonderaufgaben_content)
+        section1.pack(fill="x", pady=10, padx=20)
+        
+        # Header für Tag/Nacht
+        GUIBuilder.create_label(section1, text="", font_size=11).grid(row=0, column=0, padx=5)
+        GUIBuilder.create_label(section1, text="Tagdienst", font_size=12, bold=True).grid(row=0, column=1, columnspan=2, padx=10, pady=5)
+        GUIBuilder.create_label(section1, text="Nachtdienst", font_size=12, bold=True).grid(row=0, column=3, columnspan=2, padx=10, pady=5)
+        
+        self._create_sonderaufgabe_row(section1, "Sauberkeit Station", 1)
+        self._create_sonderaufgabe_row(section1, "BTW Check + Sauberkeit", 2)
+        self._create_sonderaufgabe_row(section1, "E-mobby Check", 3)
+        
+        # Sektion 2: Bulmor-Fahrten (nur Bulmor-Fahrer)
+        section2 = GUIBuilder.create_frame(self.sonderaufgaben_content)
+        section2.pack(fill="x", pady=10, padx=20)
+        
+        GUIBuilder.create_label(
+            section2,
+            text="🚗 Bulmor-Fahrten (nur Bulmor-Fahrer):",
+            font_size=13,
+            bold=True
+        ).grid(row=0, column=0, columnspan=5, pady=10, sticky="w")
+        
+        # Header für Tag/Nacht
+        GUIBuilder.create_label(section2, text="", font_size=11).grid(row=1, column=0, padx=5)
+        GUIBuilder.create_label(section2, text="Tagdienst", font_size=12, bold=True).grid(row=1, column=1, columnspan=2, padx=10, pady=5)
+        GUIBuilder.create_label(section2, text="Nachtdienst", font_size=12, bold=True).grid(row=1, column=3, columnspan=2, padx=10, pady=5)
+        
+        self._create_sonderaufgabe_row(section2, "Bulmor 1 - 7312", 2, nur_bulmor=True)
+        self._create_sonderaufgabe_row(section2, "Bulmor 2 - 7892", 3, nur_bulmor=True)
+        self._create_sonderaufgabe_row(section2, "Bulmor 3 - 8092", 4, nur_bulmor=True)
+        self._create_sonderaufgabe_row(section2, "Bulmor 4 - 8794", 5, nur_bulmor=True)
+        self._create_sonderaufgabe_row(section2, "Bulmor 5 - 9982", 6, nur_bulmor=True)
+        
+        # Sektion 3: Bemerkung
+        section3 = GUIBuilder.create_frame(self.sonderaufgaben_content)
+        section3.pack(fill="x", pady=10, padx=20)
+        
+        GUIBuilder.create_label(
+            section3,
+            text="💬 Bemerkung:",
+            font_size=13,
+            bold=True
+        ).pack(anchor="w", pady=5)
+        
+        bemerkung_text = ctk.CTkTextbox(
+            section3,
+            width=700,
+            height=80,
+            font=("Arial", 12)
+        )
+        bemerkung_text.pack(fill="x", pady=5)
+        self.sonderaufgaben_entries['bemerkung'] = bemerkung_text
+        
+        # Sektion 4: Service Point Zeiten
+        section4 = GUIBuilder.create_frame(self.sonderaufgaben_content)
+        section4.pack(fill="x", pady=10, padx=20)
+        
+        GUIBuilder.create_label(
+            section4,
+            text="🕐 Service Point Zeiten:",
+            font_size=13,
+            bold=True
+        ).grid(row=0, column=0, columnspan=5, pady=10, sticky="w")
+        
+        # Header
+        GUIBuilder.create_label(section4, text="", font_size=11).grid(row=1, column=0, padx=5)
+        GUIBuilder.create_label(section4, text="06-12 Uhr", font_size=11, bold=True).grid(row=1, column=1, padx=5)
+        GUIBuilder.create_label(section4, text="12-18 Uhr", font_size=11, bold=True).grid(row=1, column=2, padx=5)
+        GUIBuilder.create_label(section4, text="18-00 Uhr", font_size=11, bold=True).grid(row=1, column=3, padx=5)
+        GUIBuilder.create_label(section4, text="00-06 Uhr", font_size=11, bold=True).grid(row=1, column=4, padx=5)
+        
+        # Terminal 1
+        GUIBuilder.create_label(section4, text="Terminal 1", font_size=11).grid(row=2, column=0, padx=5, pady=5, sticky="w")
+        self._create_time_entry(section4, "T1_06_12", 2, 1)
+        self._create_time_entry(section4, "T1_12_18", 2, 2)
+        self._create_time_entry(section4, "T1_18_00", 2, 3)
+        self._create_time_entry(section4, "T1_00_06", 2, 4)
+        
+        # Terminal 2
+        GUIBuilder.create_label(section4, text="Terminal 2", font_size=11).grid(row=3, column=0, padx=5, pady=5, sticky="w")
+        self._create_time_entry(section4, "T2_06_12", 3, 1)
+        self._create_time_entry(section4, "T2_12_18", 3, 2)
+        self._create_time_entry(section4, "T2_18_00", 3, 3)
+        self._create_time_entry(section4, "T2_00_06", 3, 4)
+    
+    def _create_sonderaufgabe_row(self, parent, label_text, row, nur_bulmor=False):
+        """Erstellt eine Zeile für eine Sonderaufgabe mit Dropdown + manueller Eingabe für Tag UND Nacht"""
+        # Label
+        GUIBuilder.create_label(
+            parent,
+            text=label_text,
+            font_size=12,
+            width=200
+        ).grid(row=row, column=0, padx=10, pady=8, sticky="w")
+        
+        # TAGDIENST - Optionen für Dropdown
+        if nur_bulmor:
+            tag_options = ["--- Bitte wählen ---"] + (self.sonderaufgaben_tag_bulmor if hasattr(self, 'sonderaufgaben_tag_bulmor') and self.sonderaufgaben_tag_bulmor else [])
+        else:
+            tag_options = ["--- Bitte wählen ---"] + (self.sonderaufgaben_tag_mitarbeiter if hasattr(self, 'sonderaufgaben_tag_mitarbeiter') and self.sonderaufgaben_tag_mitarbeiter else [])
+        
+        if len(tag_options) == 1:
+            tag_options = ["--- Dienstplan laden ---"]
+        
+        # TAGDIENST - Dropdown
+        tag_dropdown_var = ctk.StringVar(value=tag_options[0])
+        tag_dropdown = ctk.CTkOptionMenu(
+            parent,
+            variable=tag_dropdown_var,
+            values=tag_options,
+            width=180,
+            height=32,
+            font=("Arial", 11),
+            command=lambda choice, key=f"{label_text}_tag": self._update_entry_from_dropdown(key, choice)
+        )
+        tag_dropdown.grid(row=row, column=1, padx=5, pady=8)
+        
+        # TAGDIENST - Manuelle Eingabe
+        tag_entry = ctk.CTkEntry(
+            parent,
+            width=180,
+            height=32,
+            font=("Arial", 11),
+            placeholder_text="Tag"
+        )
+        tag_entry.grid(row=row, column=2, padx=5, pady=8)
+        
+        # NACHTDIENST - Optionen für Dropdown
+        if nur_bulmor:
+            nacht_options = ["--- Bitte wählen ---"] + (self.sonderaufgaben_nacht_bulmor if hasattr(self, 'sonderaufgaben_nacht_bulmor') and self.sonderaufgaben_nacht_bulmor else [])
+        else:
+            nacht_options = ["--- Bitte wählen ---"] + (self.sonderaufgaben_nacht_mitarbeiter if hasattr(self, 'sonderaufgaben_nacht_mitarbeiter') and self.sonderaufgaben_nacht_mitarbeiter else [])
+        
+        if len(nacht_options) == 1:
+            nacht_options = ["--- Dienstplan laden ---"]
+        
+        # NACHTDIENST - Dropdown
+        nacht_dropdown_var = ctk.StringVar(value=nacht_options[0])
+        nacht_dropdown = ctk.CTkOptionMenu(
+            parent,
+            variable=nacht_dropdown_var,
+            values=nacht_options,
+            width=180,
+            height=32,
+            font=("Arial", 11),
+            command=lambda choice, key=f"{label_text}_nacht": self._update_entry_from_dropdown(key, choice)
+        )
+        nacht_dropdown.grid(row=row, column=3, padx=5, pady=8)
+        
+        # NACHTDIENST - Manuelle Eingabe
+        nacht_entry = ctk.CTkEntry(
+            parent,
+            width=180,
+            height=32,
+            font=("Arial", 11),
+            placeholder_text="Nacht"
+        )
+        nacht_entry.grid(row=row, column=4, padx=5, pady=8)
+        
+        # Speichern für beide Schichten
+        self.sonderaufgaben_entries[f"{label_text}_tag"] = {
+            'dropdown_var': tag_dropdown_var,
+            'dropdown_widget': tag_dropdown,
+            'entry': tag_entry,
+            'nur_bulmor': nur_bulmor
+        }
+        
+        self.sonderaufgaben_entries[f"{label_text}_nacht"] = {
+            'dropdown_var': nacht_dropdown_var,
+            'dropdown_widget': nacht_dropdown,
+            'entry': nacht_entry,
+            'nur_bulmor': nur_bulmor
+        }
+    
+    def _create_time_entry(self, parent, key, row, col):
+        """Erstellt ein Eingabefeld für Service Point Zeiten"""
+        entry = ctk.CTkEntry(
+            parent,
+            width=120,
+            height=32,
+            font=("Arial", 11),
+            placeholder_text="Name"
+        )
+        entry.grid(row=row, column=col, padx=5, pady=5)
+        self.sonderaufgaben_entries[key] = entry
+    
+    def _update_entry_from_dropdown(self, key, choice):
+        """Überträgt Dropdown-Auswahl in Entry-Feld"""
+        if choice and choice not in ["--- Bitte wählen ---", "--- Dienstplan laden ---"] and key in self.sonderaufgaben_entries:
+            self.sonderaufgaben_entries[key]['entry'].delete(0, 'end')
+            self.sonderaufgaben_entries[key]['entry'].insert(0, choice)
+    
+    def load_dienstplan_for_sonderaufgaben(self):
+        """Lädt Dienstplan für Sonderaufgaben und extrahiert Mitarbeiter mit Tag/Nacht-Trennung"""
+        from tkinter import filedialog
+        from pathlib import Path
+        import openpyxl
+        
+        initial_dir = r"C:\Users\DRKairport\OneDrive - Deutsches Rotes Kreuz - Kreisverband Köln e.V\Dateien von Erste-Hilfe-Station-Flughafen - DRK Köln e.V_ - !Gemeinsam.26\04_Tagesdienstpläne"
+        
+        filepath = filedialog.askopenfilename(
+            title="Dienstplan auswählen",
+            initialdir=initial_dir,
+            filetypes=[("Excel-Dateien", "*.xlsx;*.xls")]
+        )
+        
+        if not filepath:
+            return
+        
+        try:
+            # Excel laden
+            wb = openpyxl.load_workbook(filepath, data_only=False)
+            ws = wb.active
+            
+            # Separate Listen für Tag und Nacht
+            tag_mitarbeiter = []
+            nacht_mitarbeiter = []
+            tag_bulmor = []
+            nacht_bulmor = []
+            
+            # Suche Mitarbeiter in den ersten Spalten
+            for row_idx in range(1, min(100, ws.max_row + 1)):
+                for col_idx in range(1, 8):  # Spalten A-G
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    
+                    if cell.value and isinstance(cell.value, str):
+                        name = str(cell.value).strip()
+                        
+                        # Filter: Nur Namen (mind. 3 Zeichen)
+                        if len(name) >= 3 and any(c.isalpha() for c in name):
+                            # Überspringe Header und Keywords
+                            skip_words = ['name', 'mitarbeiter', 'datum', 'uhrzeit', 'von', 'bis', 
+                                        'dienst', 'schicht', 'pause', 'station', 'terminal', 'funktion']
+                            if any(word in name.lower() for word in skip_words):
+                                continue
+                            
+                            # Prüfe Spalte E (col 5) für Bulmor-Markierung (gelbe Zelle)
+                            is_bulmor = False
+                            spalte_e_cell = ws.cell(row=row_idx, column=5)  # Spalte E
+                            if spalte_e_cell.fill and spalte_e_cell.fill.start_color:
+                                try:
+                                    color = spalte_e_cell.fill.start_color.rgb
+                                    if color and isinstance(color, str) and len(color) >= 6:
+                                        # Entferne Alpha-Kanal falls vorhanden
+                                        if len(color) == 8:
+                                            color = color[2:]
+                                        
+                                        r = int(color[0:2], 16)
+                                        g = int(color[2:4], 16)
+                                        b = int(color[4:6], 16)
+                                        
+                                        # Gelb: R und G hoch (>200), B niedrig (<100)
+                                        if r > 200 and g > 200 and b < 100:
+                                            is_bulmor = True
+                                except:
+                                    pass
+                            
+                            # Suche T oder N oder NF in benachbarten Zellen (rechts, unten, links)
+                            dienstart = None
+                            
+                            # Prüfe Zelle rechts daneben
+                            right_cell = ws.cell(row=row_idx, column=col_idx + 1)
+                            if right_cell.value and isinstance(right_cell.value, str):
+                                val = str(right_cell.value).strip().upper()
+                                if val == 'T':
+                                    dienstart = 'tag'
+                                elif val == 'N' or val == 'NF':
+                                    dienstart = 'nacht'
+                            
+                            # Prüfe Zelle darunter (falls rechts nichts gefunden)
+                            if not dienstart:
+                                below_cell = ws.cell(row=row_idx + 1, column=col_idx)
+                                if below_cell.value and isinstance(below_cell.value, str):
+                                    val = str(below_cell.value).strip().upper()
+                                    if val == 'T':
+                                        dienstart = 'tag'
+                                    elif val == 'N' or val == 'NF':
+                                        dienstart = 'nacht'
+                            
+                            # Prüfe Zelle links (falls noch nichts gefunden)
+                            if not dienstart and col_idx > 1:
+                                left_cell = ws.cell(row=row_idx, column=col_idx - 1)
+                                if left_cell.value and isinstance(left_cell.value, str):
+                                    val = str(left_cell.value).strip().upper()
+                                    if val == 'T':
+                                        dienstart = 'tag'
+                                    elif val == 'N' or val == 'NF':
+                                        dienstart = 'nacht'
+                            
+                            # Name zu passender Liste hinzufügen
+                            if dienstart == 'tag' and name not in tag_mitarbeiter:
+                                tag_mitarbeiter.append(name)
+                                if is_bulmor and name not in tag_bulmor:
+                                    tag_bulmor.append(name)
+                            elif dienstart == 'nacht' and name not in nacht_mitarbeiter:
+                                nacht_mitarbeiter.append(name)
+                                if is_bulmor and name not in nacht_bulmor:
+                                    nacht_bulmor.append(name)
+            
+            # Speichern in separaten Variablen
+            self.sonderaufgaben_tag_mitarbeiter = tag_mitarbeiter
+            self.sonderaufgaben_nacht_mitarbeiter = nacht_mitarbeiter
+            self.sonderaufgaben_tag_bulmor = tag_bulmor
+            self.sonderaufgaben_nacht_bulmor = nacht_bulmor
+            
+            # UI neu aufbauen
+            self.create_sonderaufgaben_form()
+            
+            # Bestätigung
+            messagebox.showinfo(
+                "Erfolg",
+                f"Dienstplan geladen!\n\n"
+                f"Tagdienst: {len(tag_mitarbeiter)} Mitarbeiter ({len(tag_bulmor)} Bulmor)\n"
+                f"Nachtdienst: {len(nacht_mitarbeiter)} Mitarbeiter ({len(nacht_bulmor)} Bulmor)"
+            )
+            
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Laden des Dienstplans:\n{str(e)}"
+            )
+    
+    
+    def save_sonderaufgaben(self):
+        """Speichert Sonderaufgaben in Excel basierend auf Eingabemaske"""
+        if not hasattr(self, 'sonderaufgaben_entries') or not self.sonderaufgaben_entries:
+            messagebox.showwarning(
+                "Hinweis",
+                "Keine Daten zum Speichern vorhanden!"
+            )
+            return
+        
+        try:
+            import openpyxl
+            from pathlib import Path
+            from datetime import datetime
+            from shutil import copy2
+            
+            template_path = Path(r"C:\Users\DRKairport\OneDrive - Deutsches Rotes Kreuz - Kreisverband Köln e.V\Dateien von Erste-Hilfe-Station-Flughafen - DRK Köln e.V_ - !Gemeinsam.26\Nesk\Nesk2\Daten\Sonderaufgaben\Sonderaufgaben.xlsx")
+            
+            if not template_path.exists():
+                messagebox.showerror(
+                    "Fehler",
+                    f"Sonderaufgaben.xlsx nicht gefunden:\n{template_path}"
+                )
+                return
+            
+            # Neuen Dateinamen mit Datum erstellen
+            datum_heute = datetime.now()
+            output_filename = f"Sonderaufgaben_{datum_heute.strftime('%Y_%m_%d')}.xlsx"
+            output_path = template_path.parent / output_filename
+            
+            # Template kopieren
+            copy2(str(template_path), str(output_path))
+            
+            # Excel laden
+            wb = openpyxl.load_workbook(str(output_path))
+            ws = wb.active
+            
+            # Datum eintragen (Zeile 2, Spalte A)
+            ws.cell(row=2, column=1, value=datum_heute.strftime('%d.%m.%Y'))
+            
+            # Einträge aus der Eingabemaske eintragen
+            # Mapping: Key -> (Zeile, Tagdienst-Spalte, Nachtdienst-Spalte)
+            # Tagdienst = Spalte C (3), Nachtdienst = Spalte E (5)
+            mappings = {
+                "Sauberkeit Station": 3,
+                "BTW Check + Sauberkeit": 4,
+                "E-mobby Check": 5,
+                "Bulmor 1 - 7312": 6,
+                "Bulmor 2 - 7892": 7,
+                "Bulmor 3 - 8092": 8,
+                "Bulmor 4 - 8794": 9,
+                "Bulmor 5 - 9982": 10
+            }
+            
+            # Aufgaben mit Tag/Nacht schreiben
+            for key, row_num in mappings.items():
+                # Tagdienst
+                tag_key = f"{key}_tag"
+                if tag_key in self.sonderaufgaben_entries:
+                    entry_data = self.sonderaufgaben_entries[tag_key]
+                    if isinstance(entry_data, dict):
+                        value = entry_data['entry'].get().strip()
+                        if value:
+                            ws.cell(row=row_num, column=3, value=value)  # Spalte C
+                
+                # Nachtdienst
+                nacht_key = f"{key}_nacht"
+                if nacht_key in self.sonderaufgaben_entries:
+                    entry_data = self.sonderaufgaben_entries[nacht_key]
+                    if isinstance(entry_data, dict):
+                        value = entry_data['entry'].get().strip()
+                        if value:
+                            ws.cell(row=row_num, column=5, value=value)  # Spalte E
+            
+            # Service Points
+            service_mappings = {
+                "T1_06_12": (16, 3),
+                "T1_12_18": (16, 4),
+                "T1_18_00": (16, 5),
+                "T1_00_06": (16, 6),
+                "T2_06_12": (17, 3),
+                "T2_12_18": (17, 4),
+                "T2_18_00": (17, 5),
+                "T2_00_06": (17, 6)
+            }
+            
+            for key, (row, col) in service_mappings.items():
+                if key in self.sonderaufgaben_entries:
+                    entry_data = self.sonderaufgaben_entries[key]
+                    if hasattr(entry_data, 'get'):
+                        value = entry_data.get().strip()
+                        if value:
+                            ws.cell(row=row, column=col, value=value)
+            
+            # Bemerkung (Zeile 11, Spalte A)
+            if 'bemerkung' in self.sonderaufgaben_entries:
+                bemerkung = self.sonderaufgaben_entries['bemerkung'].get("1.0", "end-1c").strip()
+                if bemerkung:
+                    ws.cell(row=11, column=1, value=bemerkung)
+            
+            # Speichern
+            wb.save(str(output_path))
+            
+            messagebox.showinfo(
+                "Erfolg",
+                f"Sonderaufgaben gespeichert!\n\nDatei: {output_filename}\nPfad: {output_path.parent}"
+            )
+            
+            # Datei öffnen?
+            if messagebox.askyesno("Excel öffnen?", "Möchten Sie die gespeicherte Datei öffnen?"):
+                import os
+                os.startfile(str(output_path))
+            
+        except Exception as e:
+            messagebox.showerror(
+                "Fehler",
+                f"Fehler beim Speichern:\n{str(e)}"
+            )
+    
+    def open_sonderaufgaben_excel(self):
+        """Öffnet Sonderaufgaben Excel-Datei"""
+        import os
+        from pathlib import Path
+        
+        excel_path = Path(r"C:\Users\DRKairport\OneDrive - Deutsches Rotes Kreuz - Kreisverband Köln e.V\Dateien von Erste-Hilfe-Station-Flughafen - DRK Köln e.V_ - !Gemeinsam.26\Nesk\Nesk2\Daten\Sonderaufgaben\Sonderaufgaben.xlsx")
+        
+        if excel_path.exists():
+            try:
+                os.startfile(str(excel_path))
+            except Exception as e:
+                messagebox.showerror(
+                    "Fehler",
+                    f"Fehler beim Öffnen:\n{str(e)}"
+                )
+        else:
+            messagebox.showerror(
+                "Fehler",
+                f"Datei nicht gefunden:\n{excel_path}"
+            )
+    
+    def load_drucksachen(self):
+        """Lädt Drucksachen-Dateien aus dem Daten/Drucksachen Ordner"""
+        from pathlib import Path
+        
+        # Alte Widgets löschen
+        for widget in self.drucksachen_scroll.winfo_children():
+            widget.destroy()
+        
+        drucksachen_pfad = Path(__file__).parent.parent / "Daten" / "Drucksachen"
+        
+        if not drucksachen_pfad.exists():
+            error_label = GUIBuilder.create_label(
+                self.drucksachen_scroll,
+                text=f"❌ Ordner nicht gefunden:\n{drucksachen_pfad}",
+                font_size=14
+            )
+            error_label.pack(pady=50)
+            return
+        
+        # Dateien laden (Word, PDF, Excel)
+        dateien = []
+        for ext in ['*.docx', '*.pdf', '*.xlsx', '*.doc', '*.xls']:
+            dateien.extend(drucksachen_pfad.glob(ext))
+        
+        if not dateien:
+            info_label = GUIBuilder.create_label(
+                self.drucksachen_scroll,
+                text="Keine Drucksachen-Dateien gefunden.",
+                font_size=14
+            )
+            info_label.pack(pady=50)
+            return
+        
+        # Dateien als Kacheln anzeigen
+        dateien_sorted = sorted(dateien, key=lambda x: x.name.lower())
+        
+        for datei in dateien_sorted:
+            self._create_drucksache_kachel(self.drucksachen_scroll, datei)
+    
+    def _create_drucksache_kachel(self, parent, datei_pfad):
+        """Erstellt eine Kachel für eine Drucksachen-Datei"""
+        from pathlib import Path
+        
+        card = GUIBuilder.create_frame(parent)
+        card.configure(
+            border_width=2,
+            border_color=["#3a7ebf", "#1f538d"],
+            fg_color=["#ffffff", "#2b2b2b"],
+            corner_radius=10,
+            cursor="hand2"
+        )
+        card.pack(fill="x", pady=8, padx=10, ipady=15)
+        
+        # Icon basierend auf Dateityp
+        ext = datei_pfad.suffix.lower()
+        if ext in ['.docx', '.doc']:
+            icon = "📄"
+        elif ext == '.pdf':
+            icon = "📕"
+        elif ext in ['.xlsx', '.xls']:
+            icon = "📊"
+        else:
+            icon = "📋"
+        
+        # Dateiname
+        name_label = GUIBuilder.create_label(
+            card,
+            text=f"{icon}  {datei_pfad.stem}",
+            font_size=16,
+            bold=True
+        )
+        name_label.pack(anchor="w", padx=20, pady=5)
+        
+        # Dateigröße
+        groesse = datei_pfad.stat().st_size / 1024  # KB
+        info_label = GUIBuilder.create_label(
+            card,
+            text=f"Typ: {ext[1:].upper()} | Größe: {groesse:.1f} KB",
+            font_size=11
+        )
+        info_label.pack(anchor="w", padx=20, pady=(0, 5))
+        info_label.configure(text_color=["#666666", "#999999"])
+        
+        # Hover-Effekt
+        def on_enter(event):
+            card.configure(fg_color=["#f0f0f0", "#3a3a3a"])
+        
+        def on_leave(event):
+            card.configure(fg_color=["#ffffff", "#2b2b2b"])
+        
+        card.bind("<Enter>", on_enter)
+        card.bind("<Leave>", on_leave)
+        
+        # Click-Event
+        def on_click(event=None):
+            self.drucksache_aktion_dialog(datei_pfad)
+        
+        card.bind("<Button-1>", on_click)
+        name_label.bind("<Button-1>", on_click)
+        info_label.bind("<Button-1>", on_click)
+        name_label.bind("<Enter>", on_enter)
+        name_label.bind("<Leave>", on_leave)
+        info_label.bind("<Enter>", on_enter)
+        info_label.bind("<Leave>", on_leave)
+    
+    def drucksache_aktion_dialog(self, datei_pfad):
+        """Fragt ob Datei gedruckt oder geöffnet werden soll"""
+        from pathlib import Path
+        import os
+        
+        dateiname = datei_pfad.name
+        
+        # Custom Dialog
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Drucksache")
+        dialog.geometry("500x200")
+        dialog.transient(self)
+        dialog.grab_set()
+        
+        # Zentrieren
+        dialog.update_idletasks()
+        x = (dialog.winfo_screenwidth() // 2) - (500 // 2)
+        y = (dialog.winfo_screenheight() // 2) - (200 // 2)
+        dialog.geometry(f'500x200+{x}+{y}')
+        
+        # Header
+        GUIBuilder.create_label(
+            dialog,
+            text=f"📄 {dateiname}",
+            font_size=16,
+            bold=True
+        ).pack(pady=20)
+        
+        GUIBuilder.create_label(
+            dialog,
+            text="Was möchten Sie tun?",
+            font_size=13
+        ).pack(pady=10)
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(dialog)
+        button_frame.pack(pady=20)
+        
+        def oeffnen():
+            os.startfile(datei_pfad)
+            dialog.destroy()
+        
+        def drucken():
+            self.drucke_datei(datei_pfad)
+            dialog.destroy()
+        
+        GUIBuilder.create_button(
+            button_frame,
+            text="📂 Öffnen",
+            command=oeffnen,
+            width=140,
+            height=45,
+            font_size=14
+        ).pack(side="left", padx=10)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            text="🖨️ Drucken",
+            command=drucken,
+            width=140,
+            height=45,
+            font_size=14,
+            fg_color="#28a745",
+            hover_color="#218838"
+        ).pack(side="left", padx=10)
+    
+    def drucke_datei(self, datei_pfad):
+        """Druckt eine einzelne Datei"""
+        import os
+        import subprocess
+        
+        try:
+            # Windows: Standarddrucker verwenden
+            os.startfile(datei_pfad, "print")
+            messagebox.showinfo("Druckauftrag", f"Druckauftrag für '{datei_pfad.name}' wurde gesendet.")
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Drucken fehlgeschlagen:\n{e}")
+    
+    def drucke_alle_drucksachen(self):
+        """Druckt alle Drucksachen außer AOCC Lagebericht"""
+        from pathlib import Path
+        
+        drucksachen_pfad = Path(__file__).parent.parent / "Daten" / "Drucksachen"
+        
+        if not drucksachen_pfad.exists():
+            messagebox.showerror("Fehler", "Drucksachen-Ordner nicht gefunden!")
+            return
+        
+        # Dateien laden
+        dateien = []
+        for ext in ['*.docx', '*.pdf', '*.xlsx', '*.doc', '*.xls']:
+            dateien.extend(drucksachen_pfad.glob(ext))
+        
+        # AOCC Lagebericht ausschließen
+        dateien_zu_drucken = [d for d in dateien if "aocc" not in d.name.lower() or "lagebericht" not in d.name.lower()]
+        
+        if not dateien_zu_drucken:
+            messagebox.showinfo("Hinweis", "Keine Dateien zum Drucken gefunden.")
+            return
+        
+        # Bestätigung
+        anzahl = len(dateien_zu_drucken)
+        antwort = messagebox.askyesno(
+            "Alle drucken",
+            f"Möchten Sie wirklich {anzahl} Datei(en) drucken?\n\n(AOCC Lagebericht wird ausgeschlossen)"
+        )
+        
+        if not antwort:
+            return
+        
+        # Drucken
+        erfolg = 0
+        fehler = 0
+        
+        for datei in dateien_zu_drucken:
+            try:
+                import os
+                os.startfile(datei, "print")
+                erfolg += 1
+            except:
+                fehler += 1
+        
+        messagebox.showinfo(
+            "Druckaufträge",
+            f"Erfolgreich: {erfolg}\nFehler: {fehler}"
+        )
+    
+    def show_dienstplan_dialog(self):
+        """Öffnet Dialog zum Laden von Dienstplänen"""
+        dialog = DienstplanDialog(self)
+        self.wait_window(dialog)
+    
+    def save_dienstplan_pfad(self):
+        """Speichert den Dienstplan-Pfad in den Einstellungen"""
+        neuer_pfad = self.dienstplan_pfad_entry.get().strip()
+        
+        if not neuer_pfad:
+            messagebox.showwarning("Hinweis", "Bitte geben Sie einen Pfad ein.")
+            return
+        
+        # Prüfe ob Pfad existiert
+        from pathlib import Path
+        if not Path(neuer_pfad).exists():
+            antwort = messagebox.askyesno(
+                "Pfad existiert nicht",
+                "Der angegebene Pfad existiert nicht.\nTrotzdem speichern?"
+            )
+            if not antwort:
+                return
+        
+        # Speichere in Einstellungen
+        self.settings_mgr.set_dienstplan_pfad(neuer_pfad)
+        messagebox.showinfo("Erfolg", "Dienstplan-Pfad wurde gespeichert!")
+    
+    def _browse_pfad(self, key, entry_widget):
+        """Öffnet Ordner-/Datei-Auswahl-Dialog"""
+        from tkinter import filedialog
+        from pathlib import Path
+        
+        # Bestimme ob Ordner oder Datei
+        is_file = 'datei' in key or key == 'sonderaufgaben_pfad'
+        
+        if is_file:
+            # Datei-Dialog
+            pfad = filedialog.askopenfilename(
+                title=f"Wählen Sie die Datei",
+                filetypes=[("Excel-Dateien", "*.xlsx"), ("Alle Dateien", "*.*")]
+            )
+        else:
+            # Ordner-Dialog
+            pfad = filedialog.askdirectory(
+                title=f"Wählen Sie den Ordner"
+            )
+        
+        if pfad:
+            entry_widget.delete(0, "end")
+            entry_widget.insert(0, pfad)
+    
+    def _save_pfad(self, key):
+        """Speichert einen einzelnen Pfad"""
+        from pathlib import Path
+        
+        entry = self.pfad_entries.get(key)
+        if not entry:
+            return
+        
+        neuer_pfad = entry.get().strip()
+        
+        if not neuer_pfad:
+            messagebox.showwarning("Hinweis", "Bitte geben Sie einen Pfad ein.")
+            return
+        
+        # Prüfe ob Pfad existiert
+        if not Path(neuer_pfad).exists():
+            antwort = messagebox.askyesno(
+                "Pfad existiert nicht",
+                f"Der Pfad existiert nicht:\n{neuer_pfad}\n\nTrotzdem speichern?"
+            )
+            if not antwort:
+                return
+        
+        # Speichere basierend auf Key
+        setter_map = {
+            'dienstplan_pfad': 'set_dienstplan_pfad',
+            'sonderaufgaben_pfad': 'set_sonderaufgaben_pfad',
+            'drucksachen_pfad': 'set_drucksachen_pfad',
+            'kyoscan_pfad': 'set_kyoscan_pfad',
+            'staerkemeldung_pfad': 'set_staerkemeldung_pfad'
+        }
+        
+        setter_name = setter_map.get(key)
+        if setter_name:
+            getattr(self.settings_mgr, setter_name)(neuer_pfad)
+            messagebox.showinfo("Erfolg", f"Pfad wurde gespeichert!\n\n{neuer_pfad}")
+    
+    def _save_alle_pfade(self):
+        """Speichert alle Pfad-Einstellungen auf einmal"""
+        from pathlib import Path
+        
+        nicht_gefunden = []
+        
+        # Alle Pfade durchgehen
+        setter_map = {
+            'dienstplan_pfad': 'set_dienstplan_pfad',
+            'sonderaufgaben_pfad': 'set_sonderaufgaben_pfad',
+            'drucksachen_pfad': 'set_drucksachen_pfad',
+            'kyoscan_pfad': 'set_kyoscan_pfad',
+            'staerkemeldung_pfad': 'set_staerkemeldung_pfad'
+        }
+        
+        for key, setter_name in setter_map.items():
+            entry = self.pfad_entries.get(key)
+            if entry:
+                pfad = entry.get().strip()
+                if pfad:
+                    # Prüfe Existenz
+                    if not Path(pfad).exists():
+                        nicht_gefunden.append(pfad)
+                    # Speichere
+                    getattr(self.settings_mgr, setter_name)(pfad)
+        
+        # Erfolgsmeldung
+        if nicht_gefunden:
+            warnung = "Alle Pfade wurden gespeichert!\n\nFolgende Pfade existieren nicht:\n\n"
+            warnung += "\n".join(f"• {p}" for p in nicht_gefunden)
+            messagebox.showwarning("Hinweis", warnung)
+        else:
+            messagebox.showinfo("Erfolg", "✅ Alle Pfade wurden erfolgreich gespeichert!")
+    
+    def load_archiv(self):
+        """Lädt Archiv"""
+        self.archiv_text.delete("1.0", "end")
+        content = execute_archiv()
+        self.archiv_text.insert("1.0", content)
+    
+    def show_einstellungen(self):
+        """Zeigt Einstellungen mit Fahrzeugverwaltung"""
+        self.clear_main_area()
+        self.current_view = "einstellungen"
+        self.label_status.configure(text="Einstellungen")
+        
+        title = GUIBuilder.create_label(
+            self.main_frame,
+            text="Einstellungen",
+            font_size=24,
+            bold=True
+        )
+        title.pack(pady=(10, 20))
+        
+        # Tabs für verschiedene Einstellungen
+        from customtkinter import CTkTabview
+        
+        tabview = CTkTabview(self.main_frame, width=1100, height=600)
+        tabview.pack(pady=20, padx=20, fill="both", expand=True)
+        
+        # Tab: Fahrzeugverwaltung
+        tabview.add("Fahrzeuge")
+        tabview.add("Dienstplan")
+        tabview.add("Dienst-Typen")
+        tabview.add("Allgemein")
+        
+        # --- FAHRZEUGE TAB ---
+        fahrzeug_frame = tabview.tab("Fahrzeuge")
+        
+        # Button-Leiste oben
+        btn_frame = GUIBuilder.create_frame(fahrzeug_frame)
+        btn_frame.pack(pady=10, fill="x")
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "➕ Neues Fahrzeug",
+            self.neues_fahrzeug_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "✏️ Bearbeiten",
+            self.fahrzeug_bearbeiten_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "🗑️ Löschen",
+            self.fahrzeug_loeschen_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "📅 Tagesstatus ansehen",
+            self.show_fahrzeug_tagesstatus,
+            width=180
+        ).pack(side="left", padx=5)
+        
+        # Scrollable Frame für Fahrzeugliste
+        scroll_frame = ctk.CTkScrollableFrame(fahrzeug_frame, width=1000, height=450)
+        scroll_frame.pack(pady=10, padx=10, fill="both", expand=True)
+        
+        # Fahrzeuge laden und anzeigen
+        self.fahrzeug_frames = {}
+        self.refresh_fahrzeug_liste(scroll_frame)
+        
+        # --- DIENSTPLAN TAB ---
+        dienstplan_frame = tabview.tab("Dienstplan")
+        
+        # Scrollable Frame für viele Einstellungen
+        scroll_settings = ctk.CTkScrollableFrame(dienstplan_frame, width=1000, height=520)
+        scroll_settings.pack(pady=10, padx=10, fill="both", expand=True)
+        
+        GUIBuilder.create_label(
+            scroll_settings,
+            text="📁 Ordner & Dateipfade",
+            font_size=18,
+            bold=True
+        ).pack(pady=(10, 20))
+        
+        # SettingsManager laden
+        from Function.settings_manager import SettingsManager
+        self.settings_mgr = SettingsManager()
+        
+        # Dictionary für Entry-Felder
+        self.pfad_entries = {}
+        
+        # Liste der Pfad-Einstellungen
+        pfad_settings = [
+            {
+                'key': 'dienstplan_pfad',
+                'label': '📋 Dienstplan-Ordner',
+                'description': 'Ordner mit den täglichen Dienstplan-Excel-Dateien',
+                'getter': 'get_dienstplan_pfad'
+            },
+            {
+                'key': 'sonderaufgaben_pfad',
+                'label': '📝 Sonderaufgaben-Datei',
+                'description': 'Pfad zur Sonderaufgaben.xlsx',
+                'getter': 'get_sonderaufgaben_pfad'
+            },
+            {
+                'key': 'drucksachen_pfad',
+                'label': '📄 Drucksachen-Ordner',
+                'description': 'Ordner für AOCC Lagebericht und andere Drucksachen',
+                'getter': 'get_drucksachen_pfad'
+            },
+            {
+                'key': 'kyoscan_pfad',
+                'label': '🖨️ KyoScan-Ordner',
+                'description': 'Ordner für gescannte Dokumente vom Kyocera-Drucker',
+                'getter': 'get_kyoscan_pfad'
+            },
+            {
+                'key': 'staerkemeldung_pfad',
+                'label': '📊 Stärkemeldung-Ordner',
+                'description': 'Ordner mit Word-Vorlagen für Stärkemeldungen',
+                'getter': 'get_staerkemeldung_pfad'
+            }
+        ]
+        
+        # Pfad-Einstellungen erstellen
+        for idx, setting in enumerate(pfad_settings):
+            # Container für jede Einstellung
+            pfad_container = GUIBuilder.create_frame(scroll_settings)
+            pfad_container.configure(
+                fg_color=["#f8f9fa", "#2a2a2a"],
+                corner_radius=10
+            )
+            pfad_container.pack(pady=10, padx=15, fill="x", ipady=15, ipadx=15)
+            
+            # Label
+            GUIBuilder.create_label(
+                pfad_container,
+                text=setting['label'],
+                font_size=14,
+                bold=True
+            ).pack(anchor="w", pady=(0, 5))
+            
+            # Beschreibung
+            desc_label = GUIBuilder.create_label(
+                pfad_container,
+                text=setting['description'],
+                font_size=10
+            )
+            desc_label.pack(anchor="w", pady=(0, 8))
+            desc_label.configure(text_color=["#666666", "#999999"])
+            
+            # Entry + Button Frame
+            entry_frame = GUIBuilder.create_frame(pfad_container)
+            entry_frame.configure(fg_color="transparent")
+            entry_frame.pack(fill="x")
+            
+            # Entry
+            entry = GUIBuilder.create_entry(
+                entry_frame,
+                placeholder=f"Pfad zu {setting['label']}"
+            )
+            entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+            
+            # Aktuellen Wert laden
+            current_value = getattr(self.settings_mgr, setting['getter'])()
+            entry.insert(0, current_value)
+            
+            # Entry speichern
+            self.pfad_entries[setting['key']] = entry
+            
+            # Durchsuchen-Button
+            GUIBuilder.create_button(
+                entry_frame,
+                text="� Durchsuchen",
+                command=lambda k=setting['key'], e=entry: self._browse_pfad(k, e),
+                width=130,
+                height=32
+            ).pack(side="left", padx=(0, 5))
+            
+            # Speichern-Button
+            GUIBuilder.create_button(
+                entry_frame,
+                text="💾 Speichern",
+                command=lambda k=setting['key']: self._save_pfad(k),
+                fg_color="#28a745",
+                hover_color="#20c997",
+                width=110,
+                height=32
+            ).pack(side="left")
+        
+        # Alle speichern Button
+        alle_speichern_frame = GUIBuilder.create_frame(scroll_settings)
+        alle_speichern_frame.pack(pady=20)
+        
+        GUIBuilder.create_button(
+            alle_speichern_frame,
+            text="💾 Alle Pfade speichern",
+            command=self._save_alle_pfade,
+            fg_color="#0d6efd",
+            hover_color="#0a58ca",
+            width=200,
+            height=40,
+            font_size=13,
+            bold=True
+        ).pack()
+        
+        # --- DIENST-TYPEN TAB ---
+        dienst_frame = tabview.tab("Dienst-Typen")
+        self._create_dienst_verwaltung_tab(dienst_frame)
+        
+        # --- ALLGEMEIN TAB ---
+        allgemein_frame = tabview.tab("Allgemein")
+        
+        info_btn = GUIBuilder.create_button(
+            allgemein_frame,
+            "ℹ️ Über diese Anwendung",
+            self.show_info,
+            width=250
+        )
+        info_btn.pack(pady=20)
+    
+    def _create_dienst_verwaltung_tab(self, parent_frame):
+        """Erstellt UI für Dienst-Typen Verwaltung"""
+        from pathlib import Path
+        
+        # JSON-Pfad
+        json_path = Path(__file__).parent.parent / 'Json' / 'dienstplan_config.json'
+        
+        # Lade aktuelle Konfiguration
+        try:
+            with open(json_path, 'r', encoding='utf-8') as f:
+                self.dienst_config = json.load(f)
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Dienst-Konfiguration konnte nicht geladen werden:\n{e}")
+            return
+        
+        # Button-Leiste oben
+        btn_frame = GUIBuilder.create_frame(parent_frame)
+        btn_frame.pack(pady=10, fill="x", padx=20)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "➕ Neuer Dienst-Typ",
+            self._neuer_dienst_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "✏️ Bearbeiten",
+            self._dienst_bearbeiten_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "🗑️ Löschen",
+            self._dienst_loeschen_dialog,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "💾 Speichern",
+            lambda: self._save_dienst_config(json_path),
+            width=150,
+            fg_color="green"
+        ).pack(side="right", padx=5)
+        
+        # Scrollable Frame für Dienstliste
+        scroll_frame = ctk.CTkScrollableFrame(parent_frame, width=1000, height=450)
+        scroll_frame.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        self.dienst_liste_frame = scroll_frame
+        self._refresh_dienst_liste()
+    
+    def _refresh_dienst_liste(self):
+        """Aktualisiert die Diensttypen-Liste"""
+        # Alte Widgets löschen
+        for widget in self.dienst_liste_frame.winfo_children():
+            widget.destroy()
+        
+        # Header
+        header_frame = GUIBuilder.create_frame(self.dienst_liste_frame)
+        header_frame.pack(fill="x", padx=10, pady=(0, 10))
+        
+        GUIBuilder.create_label(header_frame, "Kürzel", font_size=14, bold=True).pack(side="left", padx=(0, 50))
+        GUIBuilder.create_label(header_frame, "Name", font_size=14, bold=True).pack(side="left", padx=(0, 100))
+        GUIBuilder.create_label(header_frame, "Typ", font_size=14, bold=True).pack(side="left", padx=(0, 50))
+        GUIBuilder.create_label(header_frame, "Exportieren", font_size=14, bold=True).pack(side="left", padx=(0, 30))
+        GUIBuilder.create_label(header_frame, "Uhrzeit", font_size=14, bold=True).pack(side="left")
+        
+        # Alle Dienste durchgehen
+        export_dienste = self.dienst_config.get('export_dienste', {})
+        betreuer_dienste = self.dienst_config.get('betreuer_dienste', [])
+        dispo_dienste = self.dienst_config.get('dispo_dienste', [])
+        
+        # Sammle alle bekannten Dienste
+        alle_dienste = {}
+        for dienst, info in export_dienste.items():
+            typ = "Betreuer" if dienst in betreuer_dienste else ("Dispo" if dienst in dispo_dienste else "Unbekannt")
+            alle_dienste[dienst] = {
+                'typ': typ,
+                'name': info.get('name', dienst),
+                'exportieren': info.get('exportieren', True),
+                'uhrzeit_anzeigen': info.get('uhrzeit_anzeigen', True),
+                'beschreibung': info.get('beschreibung', '')
+            }
+        
+        # Sortiert anzeigen
+        for dienst_kuerzel in sorted(alle_dienste.keys()):
+            info = alle_dienste[dienst_kuerzel]
+            self._create_dienst_row(dienst_kuerzel, info)
+    
+    def _create_dienst_row(self, kuerzel, info):
+        """Erstellt eine Zeile für einen Dienst-Typ"""
+        row_frame = GUIBuilder.create_frame(self.dienst_liste_frame)
+        row_frame.pack(fill="x", padx=10, pady=5)
+        
+        # Kürzel
+        GUIBuilder.create_label(row_frame, kuerzel, font_size=13, bold=True, width=80).pack(side="left", padx=(0, 20))
+        
+        # Name
+        GUIBuilder.create_label(row_frame, info['name'], font_size=12, width=200).pack(side="left", padx=(0, 20))
+        
+        # Typ
+        typ_farbe = "blue" if info['typ'] == "Betreuer" else ("orange" if info['typ'] == "Dispo" else "gray")
+        typ_label = GUIBuilder.create_label(row_frame, info['typ'], font_size=12, width=100)
+        typ_label.pack(side="left", padx=(0, 20))
+        
+        # Exportieren Checkbox
+        export_var = ctk.BooleanVar(value=info['exportieren'])
+        export_check = ctk.CTkCheckBox(row_frame, text="", variable=export_var, width=30,
+                                       command=lambda k=kuerzel, v=export_var: self._update_dienst_export(k, v.get()))
+        export_check.pack(side="left", padx=(30, 50))
+        
+        # Uhrzeit Checkbox
+        uhrzeit_var = ctk.BooleanVar(value=info['uhrzeit_anzeigen'])
+        uhrzeit_check = ctk.CTkCheckBox(row_frame, text="", variable=uhrzeit_var, width=30,
+                                        command=lambda k=kuerzel, v=uhrzeit_var: self._update_dienst_uhrzeit(k, v.get()))
+        uhrzeit_check.pack(side="left", padx=30)
+    
+    def _update_dienst_export(self, kuerzel, wert):
+        """Aktualisiert Export-Flag für Dienst"""
+        if kuerzel in self.dienst_config.get('export_dienste', {}):
+            self.dienst_config['export_dienste'][kuerzel]['exportieren'] = wert
+    
+    def _update_dienst_uhrzeit(self, kuerzel, wert):
+        """Aktualisiert Uhrzeit-Flag für Dienst"""
+        if kuerzel in self.dienst_config.get('export_dienste', {}):
+            self.dienst_config['export_dienste'][kuerzel]['uhrzeit_anzeigen'] = wert
+    
+    def _save_dienst_config(self, json_path):
+        """Speichert Dienst-Konfiguration in JSON"""
+        try:
+            with open(json_path, 'w', encoding='utf-8') as f:
+                json.dump(self.dienst_config, f, indent=2, ensure_ascii=False)
+            messagebox.showinfo("Erfolg", "Dienst-Konfiguration wurde gespeichert!")
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Konfiguration konnte nicht gespeichert werden:\n{e}")
+    
+    def _neuer_dienst_dialog(self):
+        """Dialog zum Hinzufügen eines neuen Dienst-Typs"""
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Neuer Dienst-Typ")
+        dialog.geometry("500x400")
+        dialog.transient(self)
+        dialog.grab_set()
+        
+        GUIBuilder.create_label(dialog, "Neuen Dienst-Typ hinzufügen", font_size=16, bold=True).pack(pady=10)
+        
+        # Kürzel
+        GUIBuilder.create_label(dialog, "Kürzel (z.B. 'T', 'DT'):", font_size=12).pack(pady=(10, 5))
+        kuerzel_entry = GUIBuilder.create_entry(dialog, width=200)
+        kuerzel_entry.pack(pady=5)
+        
+        # Name
+        GUIBuilder.create_label(dialog, "Name (z.B. 'Tagdienst'):", font_size=12).pack(pady=(10, 5))
+        name_entry = GUIBuilder.create_entry(dialog, width=300)
+        name_entry.pack(pady=5)
+        
+        # Typ
+        GUIBuilder.create_label(dialog, "Typ:", font_size=12).pack(pady=(10, 5))
+        typ_var = ctk.StringVar(value="Betreuer")
+        typ_frame = GUIBuilder.create_frame(dialog)
+        typ_frame.pack(pady=5)
+        ctk.CTkRadioButton(typ_frame, text="Betreuer", variable=typ_var, value="Betreuer").pack(side="left", padx=10)
+        ctk.CTkRadioButton(typ_frame, text="Dispo", variable=typ_var, value="Dispo").pack(side="left", padx=10)
+        
+        # Exportieren
+        export_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(dialog, text="Im Word-Export anzeigen", variable=export_var).pack(pady=10)
+        
+        # Uhrzeit
+        uhrzeit_var = ctk.BooleanVar(value=True)
+        ctk.CTkCheckBox(dialog, text="Uhrzeit im Export anzeigen", variable=uhrzeit_var).pack(pady=5)
+        
+        def speichern():
+            kuerzel = kuerzel_entry.get().strip().upper()
+            name = name_entry.get().strip()
+            typ = typ_var.get()
+            
+            if not kuerzel or not name:
+                messagebox.showwarning("Fehler", "Bitte Kürzel und Name eingeben!")
+                return
+            
+            # Prüfe ob Kürzel bereits existiert
+            if kuerzel in self.dienst_config.get('export_dienste', {}):
+                messagebox.showwarning("Fehler", f"Dienst '{kuerzel}' existiert bereits!")
+                return
+            
+            # Zu entsprechender Liste hinzufügen
+            if typ == "Betreuer":
+                if kuerzel not in self.dienst_config.get('betreuer_dienste', []):
+                    self.dienst_config['betreuer_dienste'].append(kuerzel)
+            else:
+                if kuerzel not in self.dienst_config.get('dispo_dienste', []):
+                    self.dienst_config['dispo_dienste'].append(kuerzel)
+            
+            # Zu export_dienste hinzufügen
+            if 'export_dienste' not in self.dienst_config:
+                self.dienst_config['export_dienste'] = {}
+            
+            self.dienst_config['export_dienste'][kuerzel] = {
+                'name': name,
+                'exportieren': export_var.get(),
+                'uhrzeit_anzeigen': uhrzeit_var.get(),
+                'beschreibung': ''
+            }
+            
+            self._refresh_dienst_liste()
+            dialog.destroy()
+            messagebox.showinfo("Erfolg", f"Dienst '{kuerzel}' wurde hinzugefügt!\nBitte 'Speichern' klicken um dauerhaft zu übernehmen.")
+        
+        GUIBuilder.create_button(dialog, "💾 Speichern", speichern, width=150).pack(pady=20)
+    
+    def _dienst_bearbeiten_dialog(self):
+        """Dialog zum Bearbeiten eines Dienst-Typs"""
+        messagebox.showinfo("Info", "Wählen Sie einen Dienst aus der Liste und klicken Sie die Checkboxen an/aus.\nVergessen Sie nicht auf 'Speichern' zu klicken!")
+    
+    def _dienst_loeschen_dialog(self):
+        """Dialog zum Löschen eines Dienst-Typs"""
+        # Einfache Auswahl über simpledialog
+        kuerzel = simpledialog.askstring("Dienst löschen", "Kürzel des zu löschenden Dienstes eingeben:")
+        
+        if not kuerzel:
+            return
+        
+        kuerzel = kuerzel.strip().upper()
+        
+        if kuerzel not in self.dienst_config.get('export_dienste', {}):
+            messagebox.showwarning("Fehler", f"Dienst '{kuerzel}' nicht gefunden!")
+            return
+        
+        if not messagebox.askyesno("Bestätigung", f"Dienst '{kuerzel}' wirklich löschen?"):
+            return
+        
+        # Aus allen Listen entfernen
+        if kuerzel in self.dienst_config.get('betreuer_dienste', []):
+            self.dienst_config['betreuer_dienste'].remove(kuerzel)
+        if kuerzel in self.dienst_config.get('dispo_dienste', []):
+            self.dienst_config['dispo_dienste'].remove(kuerzel)
+        if kuerzel in self.dienst_config.get('export_dienste', {}):
+            del self.dienst_config['export_dienste'][kuerzel]
+        
+        self._refresh_dienst_liste()
+        messagebox.showinfo("Erfolg", f"Dienst '{kuerzel}' wurde gelöscht!\nBitte 'Speichern' klicken um dauerhaft zu übernehmen.")
+    
+    def refresh_fahrzeug_liste(self, parent_frame):
+        """Aktualisiert die Fahrzeugliste"""
+        # Alte Widgets löschen
+        for widget in parent_frame.winfo_children():
+            widget.destroy()
+        
+        self.fahrzeug_frames.clear()
+        
+        # Fahrzeuge laden
+        fahrzeuge = self.db.get_all_fahrzeuge()
+        
+        if not fahrzeuge:
+            GUIBuilder.create_label(
+                parent_frame,
+                "Noch keine Fahrzeuge vorhanden",
+                font_size=14
+            ).pack(pady=20)
+            return
+        
+        # Nach Kategorie gruppieren
+        bulmor_fahrzeuge = [f for f in fahrzeuge if f['kategorie'] == 'bulmor']
+        einsatz_fahrzeuge = [f for f in fahrzeuge if f['kategorie'] == 'einsatz']
+        
+        # Bulmor Sektion
+        if bulmor_fahrzeuge:
+            GUIBuilder.create_label(
+                parent_frame,
+                "🚑 BULMOR-FAHRZEUGE",
+                font_size=16,
+                bold=True
+            ).pack(pady=(10, 5), anchor="w", padx=10)
+            
+            for fzg in bulmor_fahrzeuge:
+                self._create_fahrzeug_card(parent_frame, fzg)
+        
+        # Einsatzfahrzeuge Sektion
+        if einsatz_fahrzeuge:
+            GUIBuilder.create_label(
+                parent_frame,
+                "🚗 EINSATZFAHRZEUGE",
+                font_size=16,
+                bold=True
+            ).pack(pady=(20, 5), anchor="w", padx=10)
+            
+            for fzg in einsatz_fahrzeuge:
+                self._create_fahrzeug_card(parent_frame, fzg)
+    
+    def _create_fahrzeug_card(self, parent, fahrzeug):
+        """Erstellt eine Karte für ein Fahrzeug"""
+        # Hauptframe für Fahrzeug
+        card = GUIBuilder.create_frame(parent)
+        card.pack(pady=5, padx=10, fill="x")
+        
+        self.fahrzeug_frames[fahrzeug['id']] = card
+        
+        # Status-Farben
+        status_colors = {
+            'fahrbereit': '#28a745',
+            'werkstatt': '#ffc107',
+            'wartung': '#17a2b8',
+            'defekt': '#dc3545'
+        }
+        
+        status_text = {
+            'fahrbereit': '✓ Fahrbereit',
+            'werkstatt': '🔧 Werkstatt',
+            'wartung': '⚙️ Wartung',
+            'defekt': '❌ Defekt'
+        }
+        
+        # Linke Seite: Info
+        info_frame = GUIBuilder.create_frame(card)
+        info_frame.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        
+        # Kennzeichen (groß)
+        GUIBuilder.create_label(
+            info_frame,
+            fahrzeug['kennzeichen'],
+            font_size=18,
+            bold=True
+        ).pack(anchor="w")
+        
+        # Typ und Kategorie
+        GUIBuilder.create_label(
+            info_frame,
+            f"Typ: {fahrzeug['typ']} | Kategorie: {fahrzeug['kategorie'].upper()}",
+            font_size=12
+        ).pack(anchor="w")
+        
+        # Status mit Farbe
+        status_label = GUIBuilder.create_label(
+            info_frame,
+            status_text.get(fahrzeug['status'], fahrzeug['status']),
+            font_size=14,
+            bold=True
+        )
+        status_label.pack(anchor="w", pady=(5, 0))
+        status_label.configure(text_color=status_colors.get(fahrzeug['status'], '#ffffff'))
+        
+        # Wartungsdaten
+        if fahrzeug.get('naechste_wartung'):
+            GUIBuilder.create_label(
+                info_frame,
+                f"Nächste Wartung: {fahrzeug['naechste_wartung']}",
+                font_size=11
+            ).pack(anchor="w")
+        
+        # Notizen (falls vorhanden)
+        if fahrzeug.get('notizen'):
+            GUIBuilder.create_label(
+                info_frame,
+                f"Notizen: {fahrzeug['notizen'][:50]}...",
+                font_size=10
+            ).pack(anchor="w")
+        
+        # Rechte Seite: Status-Button
+        btn_frame = GUIBuilder.create_frame(card)
+        btn_frame.pack(side="right", padx=10, pady=10)
+        
+        GUIBuilder.create_button(
+            btn_frame,
+            "Status ändern",
+            lambda fid=fahrzeug['id']: self.fahrzeug_status_aendern_dialog(fid),
+            width=130
+        ).pack()
+    
+    def neues_fahrzeug_dialog(self):
+        """Dialog zum Hinzufügen eines neuen Fahrzeugs"""
+        dialog = FahrzeugErstellenDialog(self, self.db)
+        self.wait_window(dialog)
+        
+        # Liste aktualisieren
+        if self.current_view == "einstellungen":
+            self.show_einstellungen()
+    
+    def fahrzeug_bearbeiten_dialog(self):
+        """Dialog zum Bearbeiten eines Fahrzeugs"""
+        # Auswahldialog
+        fahrzeuge = self.db.get_all_fahrzeuge()
+        if not fahrzeuge:
+            messagebox.showinfo("Info", "Keine Fahrzeuge vorhanden")
+            return
+        
+        auswahl_dialog = FahrzeugAuswahlDialog(self, fahrzeuge, "Fahrzeug bearbeiten")
+        self.wait_window(auswahl_dialog)
+        
+        if hasattr(auswahl_dialog, 'ausgewaehltes_fahrzeug') and auswahl_dialog.ausgewaehltes_fahrzeug:
+            fzg_id = auswahl_dialog.ausgewaehltes_fahrzeug
+            fahrzeug = next((f for f in fahrzeuge if f['id'] == fzg_id), None)
+            
+            if fahrzeug:
+                dialog = FahrzeugBearbeitenDialog(self, self.db, fahrzeug)
+                self.wait_window(dialog)
+                
+                if self.current_view == "einstellungen":
+                    self.show_einstellungen()
+    
+    def fahrzeug_loeschen_dialog(self):
+        """Dialog zum Löschen eines Fahrzeugs"""
+        fahrzeuge = self.db.get_all_fahrzeuge()
+        if not fahrzeuge:
+            messagebox.showinfo("Info", "Keine Fahrzeuge vorhanden")
+            return
+        
+        auswahl_dialog = FahrzeugAuswahlDialog(self, fahrzeuge, "Fahrzeug löschen")
+        self.wait_window(auswahl_dialog)
+        
+        if hasattr(auswahl_dialog, 'ausgewaehltes_fahrzeug') and auswahl_dialog.ausgewaehltes_fahrzeug:
+            fzg_id = auswahl_dialog.ausgewaehltes_fahrzeug
+            fahrzeug = next((f for f in fahrzeuge if f['id'] == fzg_id), None)
+            
+            if fahrzeug:
+                antwort = messagebox.askyesno(
+                    "Löschen bestätigen",
+                    f"Fahrzeug '{fahrzeug['kennzeichen']}' wirklich löschen?\n\n"
+                    "Dies löscht auch alle Status-Historie-Einträge!"
+                )
+                
+                if antwort:
+                    self.db.delete_fahrzeug(fzg_id)
+                    messagebox.showinfo("Erfolg", "Fahrzeug gelöscht")
+                    
+                    if self.current_view == "einstellungen":
+                        self.show_einstellungen()
+    
+    def fahrzeug_status_aendern_dialog(self, fahrzeug_id: int):
+        """Dialog zum Ändern des Fahrzeugstatus"""
+        fahrzeuge = self.db.get_all_fahrzeuge()
+        fahrzeug = next((f for f in fahrzeuge if f['id'] == fahrzeug_id), None)
+        
+        if not fahrzeug:
+            return
+        
+        dialog = FahrzeugStatusDialog(self, self.db, fahrzeug)
+        self.wait_window(dialog)
+        
+        if self.current_view == "einstellungen":
+            self.show_einstellungen()
+    
+    def show_fahrzeug_tagesstatus(self):
+        """Zeigt Tagesstatus-Ansicht mit Kalender"""
+        from datetime import datetime
+        
+        dialog = FahrzeugTagesstatusDialog(self, self.db)
+        dialog.grab_set()  # Modal
+    
+    def show_wochenansicht(self):
+        """Zeigt Ereignisse der letzten Woche"""
+        self.clear_main_area()
+        
+        title = GUIBuilder.create_label(
+            self.main_frame,
+            text="Wochenansicht - Letzte 7 Tage",
+            font_size=24,
+            bold=True
+        )
+        title.pack(pady=(10, 20))
+        
+        GUIBuilder.create_button(
+            self.main_frame,
+            "← Zurück zum Dashboard",
+            self.show_dashboard,
+            width=200
+        ).pack(pady=10)
+        
+        woche_text = GUIBuilder.create_textbox(
+            self.main_frame,
+            width=1100,
+            height=600,
+            font_size=11
+        )
+        woche_text.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Ereignisse der Woche laden
+        from datetime import datetime
+        ereignisse = self.dashboard_mgr.get_ereignisse_woche(0)
+        
+        output = "EREIGNISSE DER LETZTEN 7 TAGE\n" + "="*80 + "\n\n"
+        
+        if ereignisse:
+            for e in ereignisse:
+                prio_icon = {'hoch': '🔴', 'normal': '🟡', 'niedrig': '🟢'}.get(e['prioritaet'], '⚪')
+                status_icon = {'offen': '⭕', 'erledigt': '✓'}.get(e['status'], '?')
+                erstellt = datetime.fromisoformat(e['erstellt_am']).strftime('%d.%m.%Y %H:%M')
+                
+                output += f"{status_icon} {prio_icon} [{e['id']}] {e['titel']}\n"
+                output += f"  Status: {e['status']} | Kategorie: {e['kategorie']} | Priorität: {e['prioritaet']}\n"
+                output += f"  Erstellt: {erstellt}\n"
+                if e.get('beschreibung'):
+                    output += f"  Beschreibung: {e['beschreibung']}\n"
+                output += "\n"
+        else:
+            output += "Keine Ereignisse in diesem Zeitraum.\n"
+        
+        woche_text.insert("1.0", output)
+    
+    # ==================== DIALOG-FUNKTIONEN ====================
+    
+    def neues_ereignis_dialog(self):
+        """Dialog für neues Ereignis"""
+        dialog = EreignisDialog(self, self.dashboard_mgr)
+        if dialog.result:
+            messagebox.showinfo("Erfolg", "Ereignis wurde erstellt!")
+            if self.current_view == "dashboard":
+                self.refresh_dashboard()
+            elif self.current_view == "ereignisse":
+                self.load_ereignisse()
+    
+    def ereignis_erledigen_dialog(self):
+        """Dialog zum Erledigen eines Ereignisses"""
+        ereignis_id = simpledialog.askinteger("Ereignis erledigen", "Ereignis-ID:")
+        if ereignis_id:
+            try:
+                self.dashboard_mgr.ereignis_erledigen(ereignis_id)
+                messagebox.showinfo("Erfolg", f"Ereignis {ereignis_id} wurde als erledigt markiert!")
+                if self.current_view == "ereignisse":
+                    self.load_ereignisse()
+                elif self.current_view == "dashboard":
+                    self.refresh_dashboard()
+            except Exception as e:
+                messagebox.showerror("Fehler", str(e))
+    
+    def ereignis_wiederoeffnen_dialog(self):
+        """Dialog zum Wiedereröffnen eines Ereignisses"""
+        ereignis_id = simpledialog.askinteger("Ereignis wiedereröffnen", "Ereignis-ID:")
+        if ereignis_id:
+            try:
+                self.dashboard_mgr.ereignis_wiederoeffnen(ereignis_id)
+                messagebox.showinfo("Erfolg", f"Ereignis {ereignis_id} wurde wiedereröffnet!")
+                if self.current_view == "ereignisse":
+                    self.load_ereignisse()
+            except Exception as e:
+                messagebox.showerror("Fehler", str(e))
+    
+    def ereignis_loeschen_dialog(self):
+        """Dialog zum Löschen eines Ereignisses"""
+        ereignis_id = simpledialog.askinteger("Ereignis löschen", "Ereignis-ID:")
+        if ereignis_id:
+            confirm = messagebox.askyesno("Bestätigung", f"Ereignis {ereignis_id} wirklich löschen?")
+            if confirm:
+                try:
+                    self.dashboard_mgr.ereignis_loeschen(ereignis_id)
+                    messagebox.showinfo("Erfolg", f"Ereignis {ereignis_id} wurde gelöscht!")
+                    if self.current_view == "ereignisse":
+                        self.load_ereignisse()
+                except Exception as e:
+                    messagebox.showerror("Fehler", str(e))
+    
+    def fahrzeug_hinzufuegen_dialog(self):
+        """Dialog für neues Fahrzeug"""
+        dialog = FahrzeugDialog(self, self.dashboard_mgr)
+        if dialog.result:
+            messagebox.showinfo("Erfolg", "Fahrzeug wurde hinzugefügt!")
+            self.load_fahrzeuge()
+    
+    def fahrzeug_status_dialog(self):
+        """Dialog zum Ändern des Fahrzeugstatus"""
+        dialog = FahrzeugStatusDialog(self, self.dashboard_mgr)
+        if dialog.result:
+            self.load_fahrzeuge()
+    
+    def mitarbeiter_hinzufuegen_dialog(self):
+        """Dialog für neuen Mitarbeiter"""
+        dialog = MitarbeiterDialog(self, self.dashboard_mgr)
+        if dialog.result:
+            messagebox.showinfo("Erfolg", "Mitarbeiter wurde hinzugefügt!")
+            self.load_mitarbeiter()
+    
+    def dienst_starten_dialog(self):
+        """Dialog zum Starten eines Dienstes"""
+        mitarbeiter_id = simpledialog.askinteger("Dienst starten", "Mitarbeiter-ID:")
+        if mitarbeiter_id:
+            try:
+                self.dashboard_mgr.dienst_starten(mitarbeiter_id)
+                messagebox.showinfo("Erfolg", "Dienst wurde gestartet!")
+                self.load_mitarbeiter()
+                if self.current_view == "dashboard":
+                    self.refresh_dashboard()
+            except Exception as e:
+                messagebox.showerror("Fehler", str(e))
+    
+    def dienst_beenden_dialog(self):
+        """Dialog zum Beenden eines Dienstes"""
+        mitarbeiter_id = simpledialog.askinteger("Dienst beenden", "Mitarbeiter-ID:")
+        if mitarbeiter_id:
+            try:
+                self.dashboard_mgr.dienst_beenden(mitarbeiter_id)
+                messagebox.showinfo("Erfolg", "Dienst wurde beendet!")
+                self.load_mitarbeiter()
+                if self.current_view == "dashboard":
+                    self.refresh_dashboard()
+            except Exception as e:
+                messagebox.showerror("Fehler", str(e))
+    
+    # ==================== HILFSFUNKTIONEN ====================
+    
+    def change_theme(self, theme):
+        """Ändert das Theme der Anwendung"""
+        ctk.set_appearance_mode(theme)
+        self.label_status.configure(text=f"Theme geändert: {theme}")
+    
+    def show_info(self):
+        """Zeigt Informationen über die Anwendung"""
+        messagebox.showinfo(
+            "Über Nesk2",
+            "Nesk2 - Notfall-Einsatz-System Köln\n\n"
+            "Version: 2.0.0\n"
+            "Organisation: DRK Köln e.V.\n"
+            "Erste-Hilfe-Station-Flughafen\n\n"
+            "Entwickelt mit CustomTkinter und SQLite\n\n"
+            "Features:\n"
+            "- Tagesübersicht mit Dashboard\n"
+            "- Ereignisverwaltung\n"
+            "- Fahrzeug- und Mitarbeiterverwaltung\n"
+            "- Archivfunktion\n"
+            "- Wochenrückblick"
+        )
+    
+    def get_time(self):
+        """Gibt aktuelle Zeit zurück"""
+        from datetime import datetime
+        return datetime.now().strftime('%H:%M:%S')
+    
+
+
+# ==================== DIALOG-KLASSEN ====================
+
+class EreignisDialog(ctk.CTkToplevel):
+    """Dialog zum Erstellen eines neuen Ereignisses"""
+    
+    def __init__(self, parent, dashboard_mgr):
+        super().__init__(parent)
+        self.dashboard_mgr = dashboard_mgr
+        self.result = None
+        
+        self.title("Neues Ereignis")
+        self.geometry("500x600")
+        self.resizable(False, False)
+        
+        # Modal machen
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        
+        # Fenster zentrieren
+        self.center_window()
+        
+        # Warten bis Fenster geschlossen
+        self.wait_window()
+    
+    def create_widgets(self):
+        """Erstellt Dialog-Widgets"""
+        GUIBuilder.create_label(self, "Neues Ereignis erstellen", font_size=18, bold=True).pack(pady=20)
+        
+        # Titel
+        GUIBuilder.create_label(self, "Titel:*", font_size=12).pack(pady=(10, 5))
+        self.titel_entry = GUIBuilder.create_entry(self, "", width=400)
+        self.titel_entry.pack(pady=5)
+        
+        # Kategorie
+        GUIBuilder.create_label(self, "Kategorie:*", font_size=12).pack(pady=(10, 5))
+        self.kategorie_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["allgemein", "fahrzeug", "personal", "technik", "medizinisch"],
+            default="allgemein",
+            width=400
+        )
+        self.kategorie_menu.pack(pady=5)
+        
+        # Priorität
+        GUIBuilder.create_label(self, "Priorität:*", font_size=12).pack(pady=(10, 5))
+        self.prioritaet_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["niedrig", "normal", "hoch"],
+            default="normal",
+            width=400
+        )
+        self.prioritaet_menu.pack(pady=5)
+        
+        # Beschreibung
+        GUIBuilder.create_label(self, "Beschreibung:", font_size=12).pack(pady=(10, 5))
+        self.beschreibung_text = GUIBuilder.create_textbox(self, width=400, height=150)
+        self.beschreibung_text.pack(pady=5)
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=20)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "Erstellen",
+            self.save,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "Abbrechen",
+            self.cancel,
+            width=150
+        ).pack(side="left", padx=5)
+    
+    def save(self):
+        """Speichert das neue Ereignis"""
+        titel = self.titel_entry.get()
+        if not titel:
+            messagebox.showerror("Fehler", "Bitte Titel eingeben!")
+            return
+        
+        kategorie = self.kategorie_menu.get()
+        prioritaet = self.prioritaet_menu.get()
+        beschreibung = self.beschreibung_text.get("1.0", "end").strip()
+        
+        try:
+            ereignis_id = self.dashboard_mgr.neues_ereignis(
+                titel=titel,
+                kategorie=kategorie,
+                prioritaet=prioritaet,
+                beschreibung=beschreibung if beschreibung else None
+            )
+            self.result = ereignis_id
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", str(e))
+    
+    def cancel(self):
+        """Schließt den Dialog"""
+        self.destroy()
+    
+    def center_window(self):
+        """Zentriert das Fenster"""
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugDialog(ctk.CTkToplevel):
+    """Dialog zum Hinzufügen eines Fahrzeugs"""
+    
+    def __init__(self, parent, dashboard_mgr):
+        super().__init__(parent)
+        self.dashboard_mgr = dashboard_mgr
+        self.result = None
+        
+        self.title("Neues Fahrzeug")
+        self.geometry("450x400")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+        self.wait_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(self, "Neues Fahrzeug hinzufügen", font_size=18, bold=True).pack(pady=20)
+        
+        GUIBuilder.create_label(self, "Kennzeichen:*", font_size=12).pack(pady=(10, 5))
+        self.kennzeichen_entry = GUIBuilder.create_entry(self, "z.B. K-DRK 1234", width=350)
+        self.kennzeichen_entry.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Typ:*", font_size=12).pack(pady=(10, 5))
+        self.typ_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["RTW", "KTW", "NEF", "Sonstige"],
+            default="RTW",
+            width=350
+        )
+        self.typ_menu.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Notizen:", font_size=12).pack(pady=(10, 5))
+        self.notizen_entry = GUIBuilder.create_entry(self, "", width=350)
+        self.notizen_entry.pack(pady=5)
+        
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=30)
+        
+        GUIBuilder.create_button(button_frame, "Hinzufügen", self.save, width=150).pack(side="left", padx=5)
+        GUIBuilder.create_button(button_frame, "Abbrechen", self.cancel, width=150).pack(side="left", padx=5)
+    
+    def save(self):
+        kennzeichen = self.kennzeichen_entry.get()
+        if not kennzeichen:
+            messagebox.showerror("Fehler", "Bitte Kennzeichen eingeben!")
+            return
+        
+        typ = self.typ_menu.get()
+        notizen = self.notizen_entry.get()
+        
+        try:
+            fahrzeug_id = self.dashboard_mgr.fahrzeug_hinzufuegen(
+                kennzeichen=kennzeichen,
+                typ=typ,
+                notizen=notizen if notizen else None
+            )
+            self.result = fahrzeug_id
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", str(e))
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugStatusDialog(ctk.CTkToplevel):
+    """Dialog zum Ändern des Fahrzeugstatus"""
+    
+    def __init__(self, parent, dashboard_mgr):
+        super().__init__(parent)
+        self.dashboard_mgr = dashboard_mgr
+        self.result = None
+        
+        self.title("Fahrzeugstatus ändern")
+        self.geometry("400x300")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+        self.wait_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(self, "Fahrzeugstatus ändern", font_size=18, bold=True).pack(pady=20)
+        
+        GUIBuilder.create_label(self, "Fahrzeug-ID:*", font_size=12).pack(pady=(10, 5))
+        self.id_entry = GUIBuilder.create_entry(self, "", width=300)
+        self.id_entry.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Neuer Status:*", font_size=12).pack(pady=(10, 5))
+        self.status_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["verfuegbar", "im_einsatz", "wartung"],
+            default="verfuegbar",
+            width=300
+        )
+        self.status_menu.pack(pady=5)
+        
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=30)
+        
+        GUIBuilder.create_button(button_frame, "Ändern", self.save, width=130).pack(side="left", padx=5)
+        GUIBuilder.create_button(button_frame, "Abbrechen", self.cancel, width=130).pack(side="left", padx=5)
+    
+    def save(self):
+        try:
+            fahrzeug_id = int(self.id_entry.get())
+            status = self.status_menu.get()
+            
+            self.dashboard_mgr.fahrzeug_status_aendern(fahrzeug_id, status)
+            messagebox.showinfo("Erfolg", f"Status von Fahrzeug {fahrzeug_id} wurde geändert!")
+            self.result = True
+            self.destroy()
+        except ValueError:
+            messagebox.showerror("Fehler", "Bitte gültige Fahrzeug-ID eingeben!")
+        except Exception as e:
+            messagebox.showerror("Fehler", str(e))
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class MitarbeiterDialog(ctk.CTkToplevel):
+    """Dialog zum Hinzufügen eines Mitarbeiters"""
+    
+    def __init__(self, parent, dashboard_mgr):
+        super().__init__(parent)
+        self.dashboard_mgr = dashboard_mgr
+        self.result = None
+        
+        self.title("Neuer Mitarbeiter")
+        self.geometry("450x500")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+        self.wait_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(self, "Neuen Mitarbeiter hinzufügen", font_size=18, bold=True).pack(pady=20)
+        
+        GUIBuilder.create_label(self, "Vorname:*", font_size=12).pack(pady=(10, 5))
+        self.vorname_entry = GUIBuilder.create_entry(self, "", width=350)
+        self.vorname_entry.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Nachname:*", font_size=12).pack(pady=(10, 5))
+        self.name_entry = GUIBuilder.create_entry(self, "", width=350)
+        self.name_entry.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Position:*", font_size=12).pack(pady=(10, 5))
+        self.position_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["Rettungssanitäter", "Notfallsanitäter", "Rettungsassistent", "Arzt", "Sonstige"],
+            default="Rettungssanitäter",
+            width=350
+        )
+        self.position_menu.pack(pady=5)
+        
+        GUIBuilder.create_label(self, "Kontakt:", font_size=12).pack(pady=(10, 5))
+        self.kontakt_entry = GUIBuilder.create_entry(self, "Telefon/E-Mail", width=350)
+        self.kontakt_entry.pack(pady=5)
+        
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=30)
+        
+        GUIBuilder.create_button(button_frame, "Hinzufügen", self.save, width=150).pack(side="left", padx=5)
+        GUIBuilder.create_button(button_frame, "Abbrechen", self.cancel, width=150).pack(side="left", padx=5)
+    
+    def save(self):
+        vorname = self.vorname_entry.get()
+        name = self.name_entry.get()
+        
+        if not vorname or not name:
+            messagebox.showerror("Fehler", "Bitte Vor- und Nachname eingeben!")
+            return
+        
+        position = self.position_menu.get()
+        kontakt = self.kontakt_entry.get()
+        
+        try:
+            mitarbeiter_id = self.dashboard_mgr.mitarbeiter_hinzufuegen(
+                name=name,
+                vorname=vorname,
+                position=position,
+                kontakt=kontakt if kontakt and kontakt != "Telefon/E-Mail" else None
+            )
+            self.result = mitarbeiter_id
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", str(e))
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+# ==================== NEUE FAHRZEUG-DIALOGE ====================
+
+class FahrzeugErstellenDialog(ctk.CTkToplevel):
+    """Dialog zum Erstellen eines neuen Fahrzeugs"""
+    
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.db = db
+        self.result = None
+        
+        self.title("Neues Fahrzeug")
+        self.geometry("500x500")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(self, "Neues Fahrzeug hinzufügen", font_size=18, bold=True).pack(pady=20)
+        
+        # Kennzeichen
+        GUIBuilder.create_label(self, "Kennzeichen:*", font_size=12).pack(pady=(10, 5))
+        self.kennzeichen_entry = GUIBuilder.create_entry(self, "z.B. K-DRK 1234", width=400)
+        self.kennzeichen_entry.pack(pady=5)
+        
+        # Typ
+        GUIBuilder.create_label(self, "Typ:*", font_size=12).pack(pady=(10, 5))
+        self.typ_entry = GUIBuilder.create_entry(self, "z.B. RTW, KTW, NEF", width=400)
+        self.typ_entry.pack(pady=5)
+        
+        # Kategorie
+        GUIBuilder.create_label(self, "Kategorie:*", font_size=12).pack(pady=(10, 5))
+        self.kategorie_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["bulmor", "einsatz"],
+            default="einsatz",
+            width=400
+        )
+        self.kategorie_menu.pack(pady=5)
+        
+        # Status
+        GUIBuilder.create_label(self, "Status:*", font_size=12).pack(pady=(10, 5))
+        self.status_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["fahrbereit", "werkstatt", "wartung", "defekt"],
+            default="fahrbereit",
+            width=400
+        )
+        self.status_menu.pack(pady=5)
+        
+        # Notizen
+        GUIBuilder.create_label(self, "Notizen:", font_size=12).pack(pady=(10, 5))
+        self.notizen_text = GUIBuilder.create_textbox(self, width=400, height=100)
+        self.notizen_text.pack(pady=5)
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=30)
+        
+        GUIBuilder.create_button(button_frame, "Erstellen", self.save, width=150).pack(side="left", padx=5)
+        GUIBuilder.create_button(button_frame, "Abbrechen", self.cancel, width=150).pack(side="left", padx=5)
+    
+    def save(self):
+        kennzeichen = self.kennzeichen_entry.get().strip()
+        if not kennzeichen:
+            messagebox.showerror("Fehler", "Bitte Kennzeichen eingeben!")
+            return
+        
+        typ = self.typ_entry.get().strip()
+        if not typ:
+            messagebox.showerror("Fehler", "Bitte Typ eingeben!")
+            return
+        
+        kategorie = self.kategorie_menu.get()
+        status = self.status_menu.get()
+        notizen = self.notizen_text.get("1.0", "end").strip() or None
+        
+        try:
+            self.db.add_fahrzeug(
+                kennzeichen=kennzeichen,
+                typ=typ,
+                kategorie=kategorie,
+                status=status,
+                notizen=notizen
+            )
+            messagebox.showinfo("Erfolg", "Fahrzeug wurde hinzugefügt")
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Speichern: {e}")
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugAuswahlDialog(ctk.CTkToplevel):
+    """Dialog zur Auswahl eines Fahrzeugs aus einer Liste"""
+    
+    def __init__(self, parent, fahrzeuge, title="Fahrzeug auswählen"):
+        super().__init__(parent)
+        self.fahrzeuge = fahrzeuge
+        self.ausgewaehltes_fahrzeug = None
+        
+        self.title(title)
+        self.geometry("500x400")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(self, "Fahrzeug auswählen", font_size=18, bold=True).pack(pady=20)
+        
+        scroll_frame = ctk.CTkScrollableFrame(self, width=450, height=250)
+        scroll_frame.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        for fzg in self.fahrzeuge:
+            btn = GUIBuilder.create_button(
+                scroll_frame,
+                f"{fzg['kennzeichen']} - {fzg['typ']} ({fzg['kategorie']})",
+                lambda f=fzg['id']: self.select(f),
+                width=420
+            )
+            btn.pack(pady=5)
+        
+        GUIBuilder.create_button(
+            self,
+            "Abbrechen",
+            self.cancel,
+            width=150
+        ).pack(pady=20)
+    
+    def select(self, fahrzeug_id):
+        self.ausgewaehltes_fahrzeug = fahrzeug_id
+        self.destroy()
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugBearbeitenDialog(ctk.CTkToplevel):
+    """Dialog zum Bearbeiten eines Fahrzeugs"""
+    
+    def __init__(self, parent, db, fahrzeug):
+        super().__init__(parent)
+        self.db = db
+        self.fahrzeug = fahrzeug
+        
+        self.title(f"Fahrzeug bearbeiten: {fahrzeug['kennzeichen']}")
+        self.geometry("500x650")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        self.grab_set()
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(
+            self, 
+            f"Fahrzeug bearbeiten: {self.fahrzeug['kennzeichen']}", 
+            font_size=18, 
+            bold=True
+        ).pack(pady=20)
+        
+        # Kennzeichen
+        GUIBuilder.create_label(self, "Kennzeichen:*", font_size=12).pack(pady=(10, 5))
+        self.kennzeichen_entry = GUIBuilder.create_entry(self, "", width=400)
+        self.kennzeichen_entry.insert(0, self.fahrzeug['kennzeichen'])
+        self.kennzeichen_entry.pack(pady=5)
+        
+        # Typ
+        GUIBuilder.create_label(self, "Typ:*", font_size=12).pack(pady=(10, 5))
+        self.typ_entry = GUIBuilder.create_entry(self, "", width=400)
+        self.typ_entry.insert(0, self.fahrzeug['typ'])
+        self.typ_entry.pack(pady=5)
+        
+        # Kategorie
+        GUIBuilder.create_label(self, "Kategorie:*", font_size=12).pack(pady=(10, 5))
+        self.kategorie_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["bulmor", "einsatz"],
+            default=self.fahrzeug['kategorie'],
+            width=400
+        )
+        self.kategorie_menu.pack(pady=5)
+        
+        # Status
+        GUIBuilder.create_label(self, "Status:*", font_size=12).pack(pady=(10, 5))
+        self.status_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["fahrbereit", "werkstatt", "wartung", "defekt"],
+            default=self.fahrzeug['status'],
+            width=400
+        )
+        self.status_menu.pack(pady=5)
+        
+        # Letzte Wartung
+        GUIBuilder.create_label(self, "Letzte Wartung (YYYY-MM-DD):", font_size=12).pack(pady=(10, 5))
+        self.letzte_wartung_entry = GUIBuilder.create_entry(self, "", width=400)
+        if self.fahrzeug.get('letzte_wartung'):
+            self.letzte_wartung_entry.insert(0, self.fahrzeug['letzte_wartung'])
+        self.letzte_wartung_entry.pack(pady=5)
+        
+        # Nächste Wartung
+        GUIBuilder.create_label(self, "Nächste Wartung (YYYY-MM-DD):", font_size=12).pack(pady=(10, 5))
+        self.naechste_wartung_entry = GUIBuilder.create_entry(self, "", width=400)
+        if self.fahrzeug.get('naechste_wartung'):
+            self.naechste_wartung_entry.insert(0, self.fahrzeug['naechste_wartung'])
+        self.naechste_wartung_entry.pack(pady=5)
+        
+        # Notizen
+        GUIBuilder.create_label(self, "Notizen:", font_size=12).pack(pady=(10, 5))
+        self.notizen_text = GUIBuilder.create_textbox(self, width=400, height=80)
+        if self.fahrzeug.get('notizen'):
+            self.notizen_text.insert("1.0", self.fahrzeug['notizen'])
+        self.notizen_text.pack(pady=5)
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=20)
+        
+        GUIBuilder.create_button(button_frame, "Speichern", self.save, width=150).pack(side="left", padx=5)
+        GUIBuilder.create_button(button_frame, "Abbrechen", self.cancel, width=150).pack(side="left", padx=5)
+    
+    def save(self):
+        kennzeichen = self.kennzeichen_entry.get().strip()
+        if not kennzeichen:
+            messagebox.showerror("Fehler", "Bitte Kennzeichen eingeben!")
+            return
+        
+        typ = self.typ_entry.get().strip()
+        if not typ:
+            messagebox.showerror("Fehler", "Bitte Typ eingeben!")
+            return
+        
+        try:
+            self.db.update_fahrzeug(
+                self.fahrzeug['id'],
+                kennzeichen=kennzeichen,
+                typ=typ,
+                kategorie=self.kategorie_menu.get(),
+                status=self.status_menu.get(),
+                letzte_wartung=self.letzte_wartung_entry.get().strip() or None,
+                naechste_wartung=self.naechste_wartung_entry.get().strip() or None,
+                notizen=self.notizen_text.get("1.0", "end").strip() or None
+            )
+            messagebox.showinfo("Erfolg", "Fahrzeug wurde aktualisiert")
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Speichern: {e}")
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugTagesstatusDialog(ctk.CTkToplevel):
+    """Dialog zur Anzeige und Bearbeitung des Tagesstatus aller Fahrzeuge"""
+    
+    def __init__(self, parent, db):
+        super().__init__(parent)
+        self.db = db
+        
+        from datetime import datetime
+        self.aktuelles_datum = datetime.now().strftime('%Y-%m-%d')
+        
+        self.title("Fahrzeug-Tagesstatus")
+        self.geometry("900x700")
+        
+        self.transient(parent)
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        # Titel
+        GUIBuilder.create_label(
+            self, 
+            "Fahrzeug-Tagesstatus", 
+            font_size=20, 
+            bold=True
+        ).pack(pady=20)
+        
+        # Datum-Auswahl
+        datum_frame = GUIBuilder.create_frame(self)
+        datum_frame.pack(pady=10)
+        
+        GUIBuilder.create_label(datum_frame, "Datum:", font_size=14).pack(side="left", padx=5)
+        
+        self.datum_entry = GUIBuilder.create_entry(datum_frame, "", width=150)
+        self.datum_entry.insert(0, self.aktuelles_datum)
+        self.datum_entry.pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            datum_frame,
+            "Laden",
+            self.laden_status,
+            width=100
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            datum_frame,
+            "Heute",
+            self.heute,
+            width=100
+        ).pack(side="left", padx=5)
+        
+        # Scrollable Frame für Fahrzeuge
+        self.scroll_frame = ctk.CTkScrollableFrame(self, width=850, height=500)
+        self.scroll_frame.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Initial laden
+        self.laden_status()
+        
+        # Schließen-Button
+        GUIBuilder.create_button(
+            self,
+            "Schließen",
+            self.destroy,
+            width=150
+        ).pack(pady=10)
+    
+    def heute(self):
+        from datetime import datetime
+        self.aktuelles_datum = datetime.now().strftime('%Y-%m-%d')
+        self.datum_entry.delete(0, "end")
+        self.datum_entry.insert(0, self.aktuelles_datum)
+        self.laden_status()
+    
+    def laden_status(self):
+        """Lädt Status aller Fahrzeuge für das ausgewählte Datum"""
+        datum = self.datum_entry.get().strip()
+        if not datum:
+            messagebox.showerror("Fehler", "Bitte Datum eingeben!")
+            return
+        
+        # Widgets löschen
+        for widget in self.scroll_frame.winfo_children():
+            widget.destroy()
+        
+        # Status laden
+        try:
+            status_dict = self.db.get_alle_fahrzeug_status_for_date(datum)
+            
+            if not status_dict:
+                GUIBuilder.create_label(
+                    self.scroll_frame,
+                    "Keine Fahrzeuge vorhanden",
+                    font_size=14
+                ).pack(pady=20)
+                return
+            
+            # Nach Kategorie gruppieren
+            bulmor_fahrzeuge = [f for f in status_dict.values() if f['kategorie'] == 'bulmor']
+            einsatz_fahrzeuge = [f for f in status_dict.values() if f['kategorie'] == 'einsatz']
+            
+            # Bulmor Sektion
+            if bulmor_fahrzeuge:
+                GUIBuilder.create_label(
+                    self.scroll_frame,
+                    "🚑 BULMOR-FAHRZEUGE",
+                    font_size=16,
+                    bold=True
+                ).pack(pady=(10, 5), anchor="w")
+                
+                for fzg in bulmor_fahrzeuge:
+                    self._create_status_card(fzg, datum)
+            
+            # Einsatzfahrzeuge Sektion
+            if einsatz_fahrzeuge:
+                GUIBuilder.create_label(
+                    self.scroll_frame,
+                    "🚗 EINSATZFAHRZEUGE",
+                    font_size=16,
+                    bold=True
+                ).pack(pady=(20, 5), anchor="w")
+                
+                for fzg in einsatz_fahrzeuge:
+                    self._create_status_card(fzg, datum)
+                    
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Laden: {e}")
+    
+    def _create_status_card(self, fahrzeug, datum):
+        """Erstellt eine Karte für ein Fahrzeug mit Status-Auswahl"""
+        card = GUIBuilder.create_frame(self.scroll_frame)
+        card.pack(pady=5, fill="x", padx=10)
+        
+        # Links: Info
+        info_frame = GUIBuilder.create_frame(card)
+        info_frame.pack(side="left", fill="both", expand=True, padx=10, pady=10)
+        
+        GUIBuilder.create_label(
+            info_frame,
+            f"{fahrzeug['kennzeichen']} - {fahrzeug['typ']}",
+            font_size=14,
+            bold=True
+        ).pack(anchor="w")
+        
+        # Rechts: Status-Auswahl und Notiz
+        status_frame = GUIBuilder.create_frame(card)
+        status_frame.pack(side="right", padx=10, pady=10)
+        
+        status_menu = GUIBuilder.create_option_menu(
+            status_frame,
+            values=["fahrbereit", "werkstatt", "wartung", "defekt"],
+            default=fahrzeug['datum_status'],
+            width=150
+        )
+        status_menu.pack(side="left", padx=5)
+        
+        # Notiz-Entry
+        notiz_entry = GUIBuilder.create_entry(status_frame, "Notiz...", width=200)
+        if fahrzeug.get('notiz'):
+            notiz_entry.delete(0, "end")
+            notiz_entry.insert(0, fahrzeug['notiz'])
+        notiz_entry.pack(side="left", padx=5)
+        
+        # Speichern-Button
+        GUIBuilder.create_button(
+            status_frame,
+            "💾",
+            lambda: self.speichern_status(fahrzeug['id'], datum, status_menu.get(), notiz_entry.get()),
+            width=50
+        ).pack(side="left", padx=5)
+    
+    def speichern_status(self, fahrzeug_id, datum, status, notiz):
+        """Speichert den Status für ein Fahrzeug"""
+        try:
+            notiz_text = notiz if notiz and notiz != "Notiz..." else None
+            self.db.set_fahrzeug_status_for_date(fahrzeug_id, datum, status, notiz_text)
+            
+            # Aktuellen Status im Fahrzeug auch aktualisieren
+            self.db.update_fahrzeug_status(fahrzeug_id, status)
+            
+            messagebox.showinfo("Erfolg", "Status gespeichert")
+            self.laden_status()  # Neu laden
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Speichern: {e}")
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class FahrzeugHistorieDialog(ctk.CTkToplevel):
+    """Dialog zur Anzeige der Status-Historie eines Fahrzeugs"""
+    
+    def __init__(self, parent, db, fahrzeug_id):
+        super().__init__(parent)
+        self.db = db
+        self.fahrzeug_id = fahrzeug_id
+        
+        # Fahrzeugdaten laden
+        fahrzeuge = self.db.get_all_fahrzeuge()
+        self.fahrzeug = next((f for f in fahrzeuge if f['id'] == fahrzeug_id), None)
+        
+        if not self.fahrzeug:
+            messagebox.showerror("Fehler", "Fahrzeug nicht gefunden")
+            self.destroy()
+            return
+        
+        self.title(f"Historie: {self.fahrzeug['kennzeichen']}")
+        self.geometry("800x600")
+        
+        self.transient(parent)
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        # Header
+        header_frame = GUIBuilder.create_frame(self)
+        header_frame.pack(pady=20, padx=20, fill="x")
+        
+        GUIBuilder.create_label(
+            header_frame,
+            text=f"Status-Historie: {self.fahrzeug['kennzeichen']}",
+            font_size=20,
+            bold=True
+        ).pack(side="left")
+        
+        GUIBuilder.create_label(
+            header_frame,
+            text=f"{self.fahrzeug['typ']} | {self.fahrzeug['kategorie'].upper()}",
+            font_size=14
+        ).pack(side="left", padx=20)
+        
+        # Aktueller Status
+        status_colors = {
+            'fahrbereit': '#28a745',
+            'werkstatt': '#ffc107',
+            'wartung': '#17a2b8',
+            'defekt': '#dc3545'
+        }
+        
+        status_frame = GUIBuilder.create_frame(self)
+        status_frame.configure(
+            fg_color=status_colors.get(self.fahrzeug['status'], '#cccccc'),
+            border_width=2,
+            border_color=status_colors.get(self.fahrzeug['status'], '#cccccc')
+        )
+        status_frame.pack(pady=10, padx=20, fill="x", ipady=10)
+        
+        GUIBuilder.create_label(
+            status_frame,
+            text=f"Aktueller Status: {self.fahrzeug['status'].upper()}",
+            font_size=16,
+            bold=True
+        ).pack()
+        
+        # Zeitraum-Auswahl
+        filter_frame = GUIBuilder.create_frame(self)
+        filter_frame.pack(pady=10, padx=20, fill="x")
+        
+        GUIBuilder.create_label(filter_frame, "Zeitraum:", font_size=12).pack(side="left", padx=5)
+        
+        self.zeitraum_var = ctk.StringVar(value="30")
+        zeitraum_menu = GUIBuilder.create_option_menu(
+            filter_frame,
+            values=["7", "30", "90", "365"],
+            default="30",
+            width=100
+        )
+        zeitraum_menu.pack(side="left", padx=5)
+        zeitraum_menu.configure(variable=self.zeitraum_var)
+        
+        GUIBuilder.create_label(filter_frame, "Tage zurück", font_size=12).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            filter_frame,
+            "🔄 Laden",
+            self.laden_historie,
+            width=100
+        ).pack(side="left", padx=10)
+        
+        # Historie-Liste (Scrollable)
+        self.historie_frame = ctk.CTkScrollableFrame(self, width=750, height=380)
+        self.historie_frame.pack(pady=10, padx=20, fill="both", expand=True)
+        
+        # Initial laden
+        self.laden_historie()
+        
+        # Schließen-Button
+        GUIBuilder.create_button(
+            self,
+            "Schließen",
+            self.destroy,
+            width=150
+        ).pack(pady=10)
+    
+    def laden_historie(self):
+        """Lädt und zeigt die Historie"""
+        # Alte Widgets löschen
+        for widget in self.historie_frame.winfo_children():
+            widget.destroy()
+        
+        tage = int(self.zeitraum_var.get())
+        historie = self.db.get_fahrzeug_historie(self.fahrzeug_id, tage_zurueck=tage)
+        
+        if not historie:
+            GUIBuilder.create_label(
+                self.historie_frame,
+                text="Keine Historie-Einträge im gewählten Zeitraum",
+                font_size=14
+            ).pack(pady=20)
+            return
+        
+        status_colors = {
+            'fahrbereit': '#28a745',
+            'werkstatt': '#ffc107',
+            'wartung': '#17a2b8',
+            'defekt': '#dc3545'
+        }
+        
+        status_icons = {
+            'fahrbereit': '✓',
+            'werkstatt': '🔧',
+            'wartung': '⚙️',
+            'defekt': '❌'
+        }
+        
+        from datetime import datetime
+        
+        for eintrag in historie:
+            card = GUIBuilder.create_frame(self.historie_frame)
+            card.configure(
+                border_width=2,
+                border_color=status_colors.get(eintrag['status'], '#cccccc')
+            )
+            card.pack(fill="x", pady=5, padx=10, ipady=10, ipadx=10)
+            
+            # Datum und Status
+            header_frame = GUIBuilder.create_frame(card)
+            header_frame.pack(fill="x")
+            
+            datum_obj = datetime.strptime(eintrag['datum'], '%Y-%m-%d')
+            datum_text = datum_obj.strftime('%d.%m.%Y')
+            
+            GUIBuilder.create_label(
+                header_frame,
+                text=f"📅 {datum_text}",
+                font_size=14,
+                bold=True
+            ).pack(side="left")
+            
+            status_label = GUIBuilder.create_label(
+                header_frame,
+                text=f"{status_icons.get(eintrag['status'], '?')} {eintrag['status'].upper()}",
+                font_size=14,
+                bold=True
+            )
+            status_label.pack(side="right")
+            status_label.configure(text_color=status_colors.get(eintrag['status'], '#ffffff'))
+            
+            # Notiz (falls vorhanden)
+            if eintrag.get('notiz'):
+                GUIBuilder.create_label(
+                    card,
+                    text=f"Notiz: {eintrag['notiz']}",
+                    font_size=11
+                ).pack(anchor="w", pady=(5, 0))
+            
+            # Erstellt am
+            erstellt = datetime.fromisoformat(eintrag['erstellt_am']).strftime('%d.%m.%Y %H:%M')
+            GUIBuilder.create_label(
+                card,
+                text=f"Erfasst: {erstellt}",
+                font_size=10
+            ).pack(anchor="w", pady=(5, 0))
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class EreignisBearbeitenDialog(ctk.CTkToplevel):
+    """Dialog zum Bearbeiten eines Ereignisses"""
+    
+    def __init__(self, parent, db, ereignis_id):
+        super().__init__(parent)
+        self.db = db
+        self.ereignis_id = ereignis_id
+        
+        # Ereignis laden
+        ereignisse = self.db.get_offene_ereignisse()
+        alle_ereignisse = ereignisse + self.db.get_ereignisse_zeitraum(tage_zurueck=365)
+        self.ereignis = next((e for e in alle_ereignisse if e['id'] == ereignis_id), None)
+        
+        if not self.ereignis:
+            messagebox.showerror("Fehler", "Ereignis nicht gefunden")
+            self.destroy()
+            return
+        
+        self.title(f"Ereignis bearbeiten: [{ereignis_id}]")
+        self.geometry("600x650")
+        self.resizable(False, False)
+        
+        self.transient(parent)
+        
+        self.create_widgets()
+        self.center_window()
+    
+    def create_widgets(self):
+        GUIBuilder.create_label(
+            self,
+            f"Ereignis [{self.ereignis['id']}] bearbeiten",
+            font_size=18,
+            bold=True
+        ).pack(pady=20)
+        
+        # Titel
+        GUIBuilder.create_label(self, "Titel:*", font_size=12).pack(pady=(10, 5))
+        self.titel_entry = GUIBuilder.create_entry(self, "", width=500)
+        self.titel_entry.insert(0, self.ereignis['titel'])
+        self.titel_entry.pack(pady=5)
+        
+        # Kategorie
+        GUIBuilder.create_label(self, "Kategorie:*", font_size=12).pack(pady=(10, 5))
+        self.kategorie_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["Allgemein", "Fahrzeug", "Personal", "Infrastruktur", "Sonstiges"],
+            default=self.ereignis['kategorie'],
+            width=500
+        )
+        self.kategorie_menu.pack(pady=5)
+        
+        # Priorität
+        GUIBuilder.create_label(self, "Priorität:*", font_size=12).pack(pady=(10, 5))
+        self.prioritaet_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["hoch", "normal", "niedrig"],
+            default=self.ereignis['prioritaet'],
+            width=500
+        )
+        self.prioritaet_menu.pack(pady=5)
+        
+        # Status
+        GUIBuilder.create_label(self, "Status:*", font_size=12).pack(pady=(10, 5))
+        self.status_menu = GUIBuilder.create_option_menu(
+            self,
+            values=["offen", "erledigt"],
+            default=self.ereignis['status'],
+            width=500
+        )
+        self.status_menu.pack(pady=5)
+        
+        # Beschreibung
+        GUIBuilder.create_label(self, "Beschreibung:", font_size=12).pack(pady=(10, 5))
+        self.beschreibung_text = GUIBuilder.create_textbox(self, width=500, height=200)
+        if self.ereignis.get('beschreibung'):
+            self.beschreibung_text.insert("1.0", self.ereignis['beschreibung'])
+        self.beschreibung_text.pack(pady=5)
+        
+        # Buttons
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=30)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "💾 Speichern",
+            self.save,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "🗑️ Löschen",
+            self.delete,
+            width=150
+        ).pack(side="left", padx=5)
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "Abbrechen",
+            self.cancel,
+            width=150
+        ).pack(side="left", padx=5)
+    
+    def save(self):
+        """Speichert die Änderungen"""
+        titel = self.titel_entry.get().strip()
+        if not titel:
+            messagebox.showerror("Fehler", "Bitte Titel eingeben!")
+            return
+        
+        try:
+            # Aktualisiere das Ereignis in der Datenbank
+            conn = self.db._get_connection()
+            cursor = conn.cursor()
+            
+            cursor.execute("""
+                UPDATE ereignisse 
+                SET titel = ?, kategorie = ?, prioritaet = ?, status = ?, beschreibung = ?
+                WHERE id = ?
+            """, (
+                titel,
+                self.kategorie_menu.get(),
+                self.prioritaet_menu.get(),
+                self.status_menu.get(),
+                self.beschreibung_text.get("1.0", "end").strip() or None,
+                self.ereignis_id
+            ))
+            
+            conn.commit()
+            conn.close()
+            
+            messagebox.showinfo("Erfolg", "Ereignis wurde aktualisiert")
+            self.destroy()
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Speichern: {e}")
+    
+    def delete(self):
+        """Löscht das Ereignis"""
+        antwort = messagebox.askyesno(
+            "Löschen bestätigen",
+            f"Ereignis '[{self.ereignis_id}] {self.ereignis['titel']}' wirklich löschen?"
+        )
+        
+        if antwort:
+            try:
+                self.db.ereignis_loeschen(self.ereignis_id)
+                messagebox.showinfo("Erfolg", "Ereignis wurde gelöscht")
+                self.destroy()
+            except Exception as e:
+                messagebox.showerror("Fehler", f"Fehler beim Löschen: {e}")
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
+class DienstplanDialog(ctk.CTkToplevel):
+    """Dialog zum Laden von Dienstplänen aus Excel-Dateien"""
+    
+    def __init__(self, parent):
+        super().__init__(parent)
+        
+        self.title("Dienstplan laden")
+        self.geometry("700x600")
+        self.transient(parent)
+        self.grab_set()
+        
+        self.selected_file = None
+        
+        # Lade Pfad aus Einstellungen
+        from Function.settings_manager import SettingsManager
+        self.settings = SettingsManager()
+        self.dienstplan_pfad = self.settings.get_dienstplan_pfad()
+        
+        self.create_widgets()
+        self.center_window()
+        self.populate_tree()
+    
+    def create_widgets(self):
+        """Erstellt die Dialog-Widgets"""
+        # Header
+        header_frame = GUIBuilder.create_frame(self)
+        header_frame.configure(fg_color=["#e8f4f8", "#1a3a4a"])
+        header_frame.pack(pady=0, fill="x", ipady=20)
+        
+        GUIBuilder.create_label(
+            header_frame,
+            text="📋 Dienstplan aus Excel laden",
+            font_size=24,
+            bold=True
+        ).pack()
+        
+        # Pfad-Anzeige
+        path_frame = GUIBuilder.create_frame(self)
+        path_frame.pack(pady=20, padx=25, fill="x")
+        
+        GUIBuilder.create_label(
+            path_frame,
+            text="Dienstplan-Ordner:",
+            font_size=14,
+            bold=True
+        ).pack(anchor="w")
+        
+        path_display = GUIBuilder.create_label(
+            path_frame,
+            text=self.dienstplan_pfad,
+            font_size=12
+        )
+        path_display.pack(anchor="w", pady=(5, 0))
+        path_display.configure(text_color=["#666666", "#999999"])
+        
+        # Trennlinie
+        separator = ctk.CTkFrame(self, height=2)
+        separator.configure(fg_color=["#cccccc", "#444444"])
+        separator.pack(fill="x", padx=25, pady=(0, 15))
+        
+        # Treeview-Container (tkinter für Baumansicht)
+        tree_container = tk.Frame(self, bg="#2b2b2b" if ctk.get_appearance_mode() == "Dark" else "white")
+        tree_container.pack(pady=10, padx=25, fill="both", expand=True)
+        
+        # Scrollbars
+        vsb = tk.Scrollbar(tree_container, orient="vertical")
+        hsb = tk.Scrollbar(tree_container, orient="horizontal")
+        
+        # Treeview mit größerer Schrift
+        style = ttk.Style()
+        style.configure("Treeview", font=("Segoe UI", 13), rowheight=30)  # Größere Schrift
+        style.configure("Treeview.Heading", font=("Segoe UI", 14, "bold"))
+        
+        self.tree = ttk.Treeview(
+            tree_container,
+            yscrollcommand=vsb.set,
+            xscrollcommand=hsb.set,
+            selectmode="browse"
+        )
+        
+        vsb.config(command=self.tree.yview)
+        hsb.config(command=self.tree.xview)
+        
+        # Grid layout
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        
+        tree_container.grid_rowconfigure(0, weight=1)
+        tree_container.grid_columnconfigure(0, weight=1)
+        
+        # Treeview Style (Dark Mode)
+        if ctk.get_appearance_mode() == "Dark":
+            style.theme_use("default")
+            style.configure("Treeview", 
+                background="#2b2b2b",
+                foreground="white",
+                fieldbackground="#2b2b2b",
+                borderwidth=0,
+                font=("Segoe UI", 13),
+                rowheight=30)
+            style.map("Treeview", background=[("selected", "#1f538d")])
+        
+        # Treeview Spalten
+        self.tree.heading("#0", text="Ordner und Dateien", anchor="w")
+        
+        # Event-Binding
+        self.tree.bind("<<TreeviewSelect>>", self.on_select)
+        self.tree.bind("<Double-1>", self.on_double_click)
+        
+        # Info-Label (größer)
+        self.info_label = GUIBuilder.create_label(
+            self,
+            text="Wählen Sie eine Excel-Datei (.xlsx, .xls) aus",
+            font_size=13
+        )
+        self.info_label.pack(pady=(15, 10))
+        self.info_label.configure(text_color=["#666666", "#999999"])
+        
+        # Buttons (größer)
+        button_frame = GUIBuilder.create_frame(self)
+        button_frame.pack(pady=20, padx=25, fill="x")
+        
+        GUIBuilder.create_button(
+            button_frame,
+            "❌ Abbrechen",
+            self.cancel,
+            width=160,
+            height=45,
+            font_size=14
+        ).pack(side="right", padx=8)
+        
+        self.import_btn = GUIBuilder.create_button(
+            button_frame,
+            "✅ Importieren",
+            self.import_dienstplan,
+            width=160,
+            height=45,
+            font_size=14
+        )
+        self.import_btn.pack(side="right", padx=8)
+        self.import_btn.configure(state="disabled")
+    
+    def populate_tree(self):
+        """Füllt den Baum mit Ordnern und Excel-Dateien"""
+        try:
+            root_path = Path(self.dienstplan_pfad)
+            if not root_path.exists():
+                messagebox.showerror("Fehler", f"Pfad existiert nicht:\n{self.dienstplan_pfad}")
+                return
+            
+            # Root-Node
+            root_node = self.tree.insert("", "end", text=root_path.name, open=True, 
+                                        values=(str(root_path), "folder"))
+            
+            # Rekursiv Unterordner und Dateien hinzufügen
+            self._add_tree_nodes(root_node, root_path)
+            
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Laden der Ordnerstruktur:\n{e}")
+    
+    def _add_tree_nodes(self, parent_node, path):
+        """Fügt Unterordner und Excel-Dateien rekursiv hinzu"""
+        try:
+            items = sorted(path.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+            
+            for item in items:
+                if item.is_dir():
+                    # Ordner
+                    node = self.tree.insert(parent_node, "end", text=f"📁 {item.name}", 
+                                           values=(str(item), "folder"))
+                    # Rekursiv Unterordner hinzufügen
+                    self._add_tree_nodes(node, item)
+                    
+                elif item.suffix.lower() in ['.xlsx', '.xls']:
+                    # Excel-Dateien
+                    self.tree.insert(parent_node, "end", text=f"📊 {item.name}", 
+                                    values=(str(item), "file"))
+        except PermissionError:
+            pass  # Ordner ohne Berechtigung überspringen
+    
+    def on_select(self, event):
+        """Wird aufgerufen, wenn ein Element ausgewählt wird"""
+        selection = self.tree.selection()
+        if selection:
+            item = self.tree.item(selection[0])
+            values = item['values']
+            if values and values[1] == "file":
+                self.selected_file = values[0]
+                self.import_btn.configure(state="normal")
+                self.info_label.configure(
+                    text=f"Ausgewählt: {Path(self.selected_file).name}",
+                    text_color=["#28a745", "#4caf50"]
+                )
+            else:
+                self.selected_file = None
+                self.import_btn.configure(state="disabled")
+                self.info_label.configure(
+                    text="Wählen Sie eine Excel-Datei (.xlsx, .xls) aus",
+                    text_color=["#666666", "#999999"]
+                )
+    
+    def on_double_click(self, event):
+        """Doppelklick auf Datei = Import"""
+        if self.selected_file:
+            self.import_dienstplan()
+    
+    def import_dienstplan(self):
+        """Importiert den ausgewählten Dienstplan"""
+        if not self.selected_file:
+            return
+        
+        try:
+            from Function.dienstplan_parser import DienstplanParser
+            from pathlib import Path
+            from datetime import datetime
+            
+            # Parse Excel-Datei
+            parser = DienstplanParser(self.selected_file)
+            result = parser.parse()
+            
+            if not result['success']:
+                messagebox.showerror("Fehler", f"Import fehlgeschlagen:\n{result['error']}")
+                return
+            
+            # Dateiname und Datum extrahieren
+            datei_pfad = Path(self.selected_file)
+            dateiname = datei_pfad.name
+            datum_heute = datetime.now().strftime('%Y-%m-%d')
+            
+            # In Datenbank speichern
+            db = self.master.db  # Zugriff auf DB vom Hauptfenster
+            
+            # WICHTIG: Alte Dienstpläne für heute löschen/überschreiben
+            geloescht = db.delete_dienstplan_by_datum(datum_heute)
+            if geloescht > 0:
+                print(f"✓ {geloescht} alte(r) Dienstplan(pläne) für {datum_heute} gelöscht")
+            
+            # Neuen Dienstplan erstellen
+            dienstplan_id = db.add_dienstplan(dateiname, datum_heute, str(datei_pfad))
+            
+            # Einträge hinzufügen
+            gesamt_eintraege = 0
+            
+            for betreuer in result['betreuer']:
+                db.add_dienstplan_eintrag(dienstplan_id, betreuer)
+                gesamt_eintraege += 1
+            
+            for dispo in result['dispo']:
+                db.add_dienstplan_eintrag(dienstplan_id, dispo)
+                gesamt_eintraege += 1
+            
+            for krank in result['kranke']:
+                db.add_dienstplan_eintrag(dienstplan_id, krank)
+                gesamt_eintraege += 1
+            
+            messagebox.showinfo(
+                "Erfolg",
+                f"Dienstplan erfolgreich importiert!\n\n"
+                f"Datei: {dateiname}\n"
+                f"Betreuer: {len(result['betreuer'])}\n"
+                f"Dispo: {len(result['dispo'])}\n"
+                f"Krankmeldungen: {len(result['kranke'])}\n"
+                f"Gesamt: {gesamt_eintraege} Einträge"
+            )
+            
+            # Dashboard aktualisieren
+            if hasattr(self.master, 'refresh_dashboard'):
+                self.master.refresh_dashboard()
+            
+            self.destroy()
+            
+        except ImportError:
+            messagebox.showerror("Fehler", "Dienstplan-Parser konnte nicht geladen werden")
+        except Exception as e:
+            messagebox.showerror("Fehler", f"Fehler beim Import:\n{e}")
+    
+    def cancel(self):
+        self.destroy()
+    
+    def center_window(self):
+        self.update_idletasks()
+        width = self.winfo_width()
+        height = self.winfo_height()
+        x = (self.winfo_screenwidth() // 2) - (width // 2)
+        y = (self.winfo_screenheight() // 2) - (height // 2)
+        self.geometry(f'{width}x{height}+{x}+{y}')
+
+
