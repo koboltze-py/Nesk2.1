@@ -243,26 +243,88 @@ class DienstplanOrdnerDialog(ctk.CTkToplevel):
                 from datetime import datetime
                 import sys
                 import os
+                import re
+                from tkinter import simpledialog
                 
-                # Extrahiere Datum aus Dateiname (z.B. "05.12.2025.xlsx" oder "2025_06_18.xlsx")
+                # Extrahiere Datum aus Dateiname
                 filename = Path(file_path).stem  # ohne .xlsx
                 datum = None
+                erkanntes_format = None
                 
                 # Versuche verschiedene Formate
-                for fmt in ["%d.%m.%Y", "%Y_%m_%d", "%d-%m-%Y", "%Y-%m-%d"]:
+                # 4-stelliges Jahr
+                date_formats = [
+                    ("%d.%m.%Y", "TT.MM.JJJJ"),
+                    ("%Y_%m_%d", "JJJJ_MM_TT"),
+                    ("%d-%m-%Y", "TT-MM-JJJJ"),
+                    ("%Y-%m-%d", "JJJJ-MM-TT"),
+                    ("%d.%m.%y", "TT.MM.JJ"),  # 2-stelliges Jahr
+                    ("%y_%m_%d", "JJ_MM_TT"),
+                    ("%d-%m-%y", "TT-MM-JJ"),
+                    ("%y-%m-%d", "JJ-MM-TT")
+                ]
+                
+                for fmt, fmt_name in date_formats:
                     try:
                         datum = datetime.strptime(filename, fmt)
+                        erkanntes_format = fmt_name
+                        print(f"✓ Datum aus Dateiname erkannt: {datum.strftime('%d.%m.%Y')} (Format: {fmt_name})")
                         break
                     except ValueError:
                         continue
                 
+                # Wenn direktes Parsen fehlschlägt, versuche Datum im Dateinamen zu finden
                 if datum is None:
-                    messagebox.showerror(
-                        "Fehler",
-                        f"Dateiname hat ungültiges Format:\n{filename}\n\nErwartet: TT.MM.JJJJ.xlsx oder JJJJ_MM_TT.xlsx",
+                    # Suche nach Datumsmustern im Dateinamen
+                    patterns = [
+                        (r'(\d{2})\.(\d{2})\.(\d{4})', lambda m: datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))),
+                        (r'(\d{2})\.(\d{2})\.(\d{2})', lambda m: datetime(2000 + int(m.group(3)), int(m.group(2)), int(m.group(1)))),
+                        (r'(\d{4})[-_](\d{2})[-_](\d{2})', lambda m: datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))),
+                        (r'(\d{2})[-_](\d{2})[-_](\d{4})', lambda m: datetime(int(m.group(3)), int(m.group(2)), int(m.group(1)))),
+                        (r'(\d{2})[-_](\d{2})[-_](\d{2})', lambda m: datetime(2000 + int(m.group(3)), int(m.group(2)), int(m.group(1)))),
+                    ]
+                    
+                    for pattern, date_func in patterns:
+                        match = re.search(pattern, filename)
+                        if match:
+                            try:
+                                datum = date_func(match)
+                                print(f"✓ Datum im Dateinamen gefunden: {datum.strftime('%d.%m.%Y')}")
+                                break
+                            except (ValueError, IndexError):
+                                continue
+                
+                # Wenn immer noch kein Datum gefunden, Benutzer fragen
+                if datum is None:
+                    print(f"⚠️ Konnte Datum nicht aus Dateiname extrahieren: {filename}")
+                    
+                    # Benutzer nach Datum fragen
+                    datum_input = simpledialog.askstring(
+                        "Datum eingeben",
+                        f"Dateiname: {filename}\n\nBitte geben Sie das Datum für diesen Dienstplan ein:\n(Format: TT.MM.JJJJ oder TT.MM.JJ)",
                         parent=self
                     )
-                    return
+                    
+                    if not datum_input:
+                        print("Abgebrochen - kein Datum eingegeben")
+                        return
+                    
+                    # Versuche Eingabe zu parsen
+                    for fmt in ["%d.%m.%Y", "%d.%m.%y", "%d-%m-%Y", "%d-%m-%y"]:
+                        try:
+                            datum = datetime.strptime(datum_input.strip(), fmt)
+                            print(f"✓ Datum aus Benutzereingabe: {datum.strftime('%d.%m.%Y')}")
+                            break
+                        except ValueError:
+                            continue
+                    
+                    if datum is None:
+                        messagebox.showerror(
+                            "Fehler",
+                            f"Ungültiges Datumsformat: {datum_input}\n\nBitte verwenden Sie TT.MM.JJJJ oder TT.MM.JJ",
+                            parent=self
+                        )
+                        return
                 
                 # Importiere Parser
                 sys.path.insert(0, str(Path(__file__).parent.parent / "Function"))
